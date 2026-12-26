@@ -143,7 +143,7 @@ impl FieldId {
                 "Keep 'auto' for normal files. Switch to 'qr' only for QR code images."
             }
             (_, FieldId::Adaptive) => {
-                "PNG/BMP only: concentrates ±1 changes in noisy textures using S-UNIWARD + STC (half capacity)."
+                "PNG/BMP only: concentrates ±1 changes in noisy textures using S-UNIWARD + STC (half capacity). Extract auto-detects this."
             }
             (_, FieldId::PdfMethod) => {
                 "Used only for PDFs: metadata, invisible-text, or word-spacing."
@@ -195,7 +195,6 @@ pub fn fields_for_tab(tab: Tab) -> &'static [FieldId] {
             FieldId::Output,
             FieldId::Branch,
             FieldId::Format,
-            FieldId::Adaptive,
             FieldId::PdfMethod,
             FieldId::Overwrite,
             FieldId::Passphrase,

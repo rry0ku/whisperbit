@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::adaptive::suniward_costs;
 use crate::carrier::{CapacityInfo, Carrier, EmbedOutput, Format};
 use crate::crypto::{
-    ENCRYPTED_HEADER_LEN, ENVELOPE_OVERHEAD, KdfParams, Passphrase, SALT_LEN, TAG_LEN,
+    DerivedKeys, ENCRYPTED_HEADER_LEN, ENVELOPE_OVERHEAD, KdfParams, Passphrase, SALT_LEN, TAG_LEN,
     decrypt_header, decrypt_payload, derive_keys, seal_with_keys,
 };
 use crate::error::WhisperError;
@@ -625,6 +625,148 @@ impl ImageCarrier {
         self.icc_profile.as_deref()
     }
 
+    fn capacity_for_method(&self, method: ImageMethod) -> Result<CapacityInfo, WhisperError> {
+        let num_slots = self.storage.num_slots()?;
+        let raw_bytes = match method {
+            ImageMethod::Standard => num_slots / 8,
+            ImageMethod::Adaptive => {
+                let body_slots = num_slots.saturating_sub(SALT_BITS);
+                let body_bits = body_slots / STC_W;
+                (SALT_BITS + body_bits) / 8
+            }
+        };
+        let usable_bytes = CapacityInfo::usable_from_raw(raw_bytes);
+        Ok(CapacityInfo {
+            format: self.format,
+            raw_bytes,
+            usable_bytes,
+        })
+    }
+
+    fn extract_standard(
+        &self,
+        keys: &DerivedKeys,
+        salt: &[u8; SALT_LEN],
+        offset: u32,
+        scatter_slots: u32,
+    ) -> Result<Zeroizing<Vec<u8>>, WhisperError> {
+        let cap = self.capacity_for_method(ImageMethod::Standard)?;
+        let header_bits_len = ENCRYPTED_HEADER_LEN * 8;
+        let mut scatter =
+            ScatterIter::new(offset, scatter_slots, header_bits_len, keys.scatter_rng());
+
+        let mut header_bits = [0u8; ENCRYPTED_HEADER_LEN * 8];
+        for out_bit in &mut header_bits {
+            let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
+            *out_bit = self.storage.read_lsb(slot)?;
+        }
+        let header_vec = bits_to_bytes(&header_bits).map_err(|_| WhisperError::ExtractionFailed)?;
+        let encrypted_header: [u8; ENCRYPTED_HEADER_LEN] = header_vec
+            .try_into()
+            .map_err(|_| WhisperError::ExtractionFailed)?;
+
+        let header = decrypt_header(
+            keys,
+            salt,
+            &encrypted_header,
+            cap.usable_bytes,
+            self.max_payload_bytes,
+        )?;
+
+        let ct_len = header
+            .payload_len
+            .checked_add(TAG_LEN)
+            .ok_or(WhisperError::ExtractionFailed)?;
+        let ct_bits_len = ct_len
+            .checked_mul(8)
+            .ok_or(WhisperError::ExtractionFailed)?;
+
+        let mut ct_bits = Vec::with_capacity(ct_bits_len);
+        for _ in 0..ct_bits_len {
+            let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
+            ct_bits.push(self.storage.read_lsb(slot)?);
+        }
+        let encrypted_payload =
+            bits_to_bytes(&ct_bits).map_err(|_| WhisperError::ExtractionFailed)?;
+
+        decrypt_payload(
+            keys,
+            salt,
+            &encrypted_header,
+            &encrypted_payload,
+            header.payload_len,
+        )
+    }
+
+    fn extract_adaptive(
+        &self,
+        keys: &DerivedKeys,
+        salt: &[u8; SALT_LEN],
+        offset: u32,
+        scatter_slots: u32,
+    ) -> Result<Zeroizing<Vec<u8>>, WhisperError> {
+        let num_slots = self.storage.num_slots()?;
+        let min_adaptive_slots = SALT_BITS + (ENCRYPTED_HEADER_LEN * 8 + TAG_LEN * 8) * STC_W;
+        if num_slots < min_adaptive_slots {
+            return Err(WhisperError::ExtractionFailed);
+        }
+
+        let cap = self.capacity_for_method(ImageMethod::Adaptive)?;
+        let header_bits_len = ENCRYPTED_HEADER_LEN * 8;
+        let header_slots_n = header_bits_len
+            .checked_mul(STC_W)
+            .ok_or(WhisperError::ExtractionFailed)?;
+        let mut scatter =
+            ScatterIter::new(offset, scatter_slots, header_slots_n, keys.scatter_rng());
+
+        let mut h_stego = Vec::with_capacity(header_slots_n);
+        for _ in 0..header_slots_n {
+            let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
+            h_stego.push(self.storage.read_lsb(slot)?);
+        }
+        let header_bits = stc_extract(&h_stego, header_bits_len)?;
+        let header_vec = bits_to_bytes(&header_bits).map_err(|_| WhisperError::ExtractionFailed)?;
+        let encrypted_header: [u8; ENCRYPTED_HEADER_LEN] = header_vec
+            .try_into()
+            .map_err(|_| WhisperError::ExtractionFailed)?;
+
+        let header = decrypt_header(
+            keys,
+            salt,
+            &encrypted_header,
+            cap.usable_bytes,
+            self.max_payload_bytes,
+        )?;
+
+        let ct_len = header
+            .payload_len
+            .checked_add(TAG_LEN)
+            .ok_or(WhisperError::ExtractionFailed)?;
+        let ct_bits_len = ct_len
+            .checked_mul(8)
+            .ok_or(WhisperError::ExtractionFailed)?;
+        let payload_slots_n = ct_bits_len
+            .checked_mul(STC_W)
+            .ok_or(WhisperError::ExtractionFailed)?;
+
+        let mut p_stego = Vec::with_capacity(payload_slots_n);
+        for _ in 0..payload_slots_n {
+            let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
+            p_stego.push(self.storage.read_lsb(slot)?);
+        }
+        let ct_bits = stc_extract(&p_stego, ct_bits_len)?;
+        let encrypted_payload =
+            bits_to_bytes(&ct_bits).map_err(|_| WhisperError::ExtractionFailed)?;
+
+        decrypt_payload(
+            keys,
+            salt,
+            &encrypted_header,
+            &encrypted_payload,
+            header.payload_len,
+        )
+    }
+
     /// Low byte of every embeddable channel sample (used by PoV chi-square detection).
     pub(crate) fn embeddable_low_bytes(&self) -> Vec<u8> {
         match &self.storage {
@@ -664,21 +806,7 @@ impl Carrier for ImageCarrier {
     }
 
     fn capacity(&self) -> Result<CapacityInfo, WhisperError> {
-        let num_slots = self.storage.num_slots()?;
-        let raw_bytes = match self.method {
-            ImageMethod::Standard => num_slots / 8,
-            ImageMethod::Adaptive => {
-                let body_slots = num_slots.saturating_sub(SALT_BITS);
-                let body_bits = body_slots / STC_W;
-                (SALT_BITS + body_bits) / 8
-            }
-        };
-        let usable_bytes = CapacityInfo::usable_from_raw(raw_bytes);
-        Ok(CapacityInfo {
-            format: self.format,
-            raw_bytes,
-            usable_bytes,
-        })
+        self.capacity_for_method(self.method)
     }
 
     fn embed(&self, payload: &[u8], passphrase: &Passphrase) -> Result<EmbedOutput, WhisperError> {
@@ -817,7 +945,6 @@ impl Carrier for ImageCarrier {
     }
 
     fn extract(&self, passphrase: &Passphrase) -> Result<Zeroizing<Vec<u8>>, WhisperError> {
-        let cap = self.capacity()?;
         let num_slots = self.storage.num_slots()?;
         if num_slots < ENVELOPE_OVERHEAD * 8 {
             return Err(WhisperError::ExtractionFailed);
@@ -830,7 +957,7 @@ impl Carrier for ImageCarrier {
             u32::try_from(scatter_slots_usize).map_err(|_| WhisperError::ExtractionFailed)?;
         let offset = u32::try_from(SALT_BITS).map_err(|_| WhisperError::ExtractionFailed)?;
 
-        // Phase 1: read fixed-position salt
+        // Phase 1: read fixed-position salt and derive keys ONCE (no plaintext mode flag).
         let mut salt_bits = [0u8; SALT_BITS];
         for (slot, out_bit) in salt_bits.iter_mut().enumerate() {
             *out_bit = self.storage.read_lsb(slot)?;
@@ -842,113 +969,15 @@ impl Carrier for ImageCarrier {
 
         let keys = derive_keys(passphrase, &salt, &self.kdf)?;
 
+        // Try preferred method first, then automatically fall back to the other method
+        // so callers never have to remember whether Adaptive mode was used on embed.
         match self.method {
-            ImageMethod::Standard => {
-                // Phase 2: read encrypted header via key-seeded permutation
-                let header_bits_len = ENCRYPTED_HEADER_LEN * 8;
-                let mut scatter =
-                    ScatterIter::new(offset, scatter_slots, header_bits_len, keys.scatter_rng());
-
-                let mut header_bits = [0u8; ENCRYPTED_HEADER_LEN * 8];
-                for out_bit in &mut header_bits {
-                    let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
-                    *out_bit = self.storage.read_lsb(slot)?;
-                }
-                let header_vec =
-                    bits_to_bytes(&header_bits).map_err(|_| WhisperError::ExtractionFailed)?;
-                let encrypted_header: [u8; ENCRYPTED_HEADER_LEN] = header_vec
-                    .try_into()
-                    .map_err(|_| WhisperError::ExtractionFailed)?;
-
-                let header = decrypt_header(
-                    &keys,
-                    &salt,
-                    &encrypted_header,
-                    cap.usable_bytes,
-                    self.max_payload_bytes,
-                )?;
-
-                // Phase 3: read exact remaining payload + GCM tag bits
-                let ct_len = header
-                    .payload_len
-                    .checked_add(TAG_LEN)
-                    .ok_or(WhisperError::ExtractionFailed)?;
-                let ct_bits_len = ct_len
-                    .checked_mul(8)
-                    .ok_or(WhisperError::ExtractionFailed)?;
-
-                let mut ct_bits = Vec::with_capacity(ct_bits_len);
-                for _ in 0..ct_bits_len {
-                    let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
-                    ct_bits.push(self.storage.read_lsb(slot)?);
-                }
-                let encrypted_payload =
-                    bits_to_bytes(&ct_bits).map_err(|_| WhisperError::ExtractionFailed)?;
-
-                decrypt_payload(
-                    &keys,
-                    &salt,
-                    &encrypted_header,
-                    &encrypted_payload,
-                    header.payload_len,
-                )
-            }
-            ImageMethod::Adaptive => {
-                let header_bits_len = ENCRYPTED_HEADER_LEN * 8;
-                let header_slots_n = header_bits_len
-                    .checked_mul(STC_W)
-                    .ok_or(WhisperError::ExtractionFailed)?;
-                let mut scatter =
-                    ScatterIter::new(offset, scatter_slots, header_slots_n, keys.scatter_rng());
-
-                let mut h_stego = Vec::with_capacity(header_slots_n);
-                for _ in 0..header_slots_n {
-                    let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
-                    h_stego.push(self.storage.read_lsb(slot)?);
-                }
-                let header_bits = stc_extract(&h_stego, header_bits_len)?;
-                let header_vec =
-                    bits_to_bytes(&header_bits).map_err(|_| WhisperError::ExtractionFailed)?;
-                let encrypted_header: [u8; ENCRYPTED_HEADER_LEN] = header_vec
-                    .try_into()
-                    .map_err(|_| WhisperError::ExtractionFailed)?;
-
-                let header = decrypt_header(
-                    &keys,
-                    &salt,
-                    &encrypted_header,
-                    cap.usable_bytes,
-                    self.max_payload_bytes,
-                )?;
-
-                let ct_len = header
-                    .payload_len
-                    .checked_add(TAG_LEN)
-                    .ok_or(WhisperError::ExtractionFailed)?;
-                let ct_bits_len = ct_len
-                    .checked_mul(8)
-                    .ok_or(WhisperError::ExtractionFailed)?;
-                let payload_slots_n = ct_bits_len
-                    .checked_mul(STC_W)
-                    .ok_or(WhisperError::ExtractionFailed)?;
-
-                let mut p_stego = Vec::with_capacity(payload_slots_n);
-                for _ in 0..payload_slots_n {
-                    let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
-                    p_stego.push(self.storage.read_lsb(slot)?);
-                }
-                let ct_bits = stc_extract(&p_stego, ct_bits_len)?;
-                let encrypted_payload =
-                    bits_to_bytes(&ct_bits).map_err(|_| WhisperError::ExtractionFailed)?;
-
-                decrypt_payload(
-                    &keys,
-                    &salt,
-                    &encrypted_header,
-                    &encrypted_payload,
-                    header.payload_len,
-                )
-            }
+            ImageMethod::Standard => self
+                .extract_standard(&keys, &salt, offset, scatter_slots)
+                .or_else(|_| self.extract_adaptive(&keys, &salt, offset, scatter_slots)),
+            ImageMethod::Adaptive => self
+                .extract_adaptive(&keys, &salt, offset, scatter_slots)
+                .or_else(|_| self.extract_standard(&keys, &salt, offset, scatter_slots)),
         }
     }
 }
@@ -1270,6 +1299,13 @@ mod tests {
             .with_method(ImageMethod::Adaptive);
         assert_eq!(carrier.method(), ImageMethod::Adaptive);
         let stego = carrier.embed(payload, &pass).unwrap();
+
+        // Extracts cleanly WITHOUT specifying ImageMethod::Adaptive (auto-detected)
+        let extracted_auto = ImageCarrier::from_bytes_with_kdf(&stego.bytes, test_kdf())
+            .unwrap()
+            .extract(&pass)
+            .unwrap();
+        assert_eq!(extracted_auto.as_slice(), payload);
 
         let extracted = ImageCarrier::from_bytes_with_kdf(&stego.bytes, test_kdf())
             .unwrap()
