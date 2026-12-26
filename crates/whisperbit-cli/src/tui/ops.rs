@@ -116,6 +116,9 @@ pub struct JobOutcome {
     pub title: String,
     pub lines: Vec<String>,
     pub warnings: Vec<String>,
+    /// On successful Embed, `(stego_path_or_repo, optional_git_branch)` so the
+    /// TUI can pre-fill the Extract tab's source field automatically.
+    pub embed_output_hint: Option<(PathBuf, Option<String>)>,
 }
 
 pub type JobResult = Result<JobOutcome, String>;
@@ -161,6 +164,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                         format!("payload bytes: {}", payload_bytes.len()),
                     ],
                     warnings: output.warnings,
+                    embed_output_hint: Some((carrier_path, Some(target_branch))),
                 });
             }
 
@@ -188,6 +192,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                     format!("output bytes: {}", output.bytes.len()),
                 ],
                 warnings: output.warnings,
+                embed_output_hint: Some((out_path, None)),
             })
         }
         JobRequest::Extract {
@@ -227,6 +232,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                     format!("recovered bytes: {}", plaintext.len()),
                 ],
                 warnings: Vec::new(),
+                embed_output_hint: None,
             })
         }
         JobRequest::Capacity {
@@ -353,6 +359,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                 title: format!("Capacity checked ({} input(s))", rows.len()),
                 lines,
                 warnings: Vec::new(),
+                embed_output_hint: None,
             })
         }
         JobRequest::Detect {
@@ -401,6 +408,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                 title: format!("Detection finished ({} input(s))", paths.len()),
                 lines,
                 warnings,
+                embed_output_hint: None,
             })
         }
     }

@@ -1,8 +1,8 @@
-# Image Formats (`png`, `bmp`)
+# Image Formats (`png`, `bmp`, `jpeg`)
 
 ## Theory & Pixel Preservation
 - Stores the 16-byte salt in fixed bit slots `0..128` (MSB-first), then scatters the encrypted header and payload across remaining slots using a pinned `u32` Fisher-Yates permutation (`ScatterIter`) seeded from `HKDF-SHA256(Argon2id(...))`.
-- `ScatterIter` automatically uses a sparse `HashMap<u32, u32>` for low-fill embeds and switches to a dense `Vec<u32>` when requested bits reach `>= 25%` of slots — both produce identical index sequences (covered by unit tests and golden vectors).
+- `ScatterIter` automatically uses a sparse `HashMap<u32, u32>` for low-fill embeds and switches to a dense `Vec<u32>` when requested bits reach `>= 25%` of slots. Both produce identical index sequences (covered by unit tests and golden vectors).
 - **Pixel preservation:**
   - `Rgb8`/`Rgba8`/`Rgb16`/`Rgba16`: 3 bits/pixel (R, G, B); alpha channel untouched.
   - `Luma8`/`LumaA8`/`Luma16`/`LumaA16`: 1 bit/pixel (grayscale stays grayscale).
@@ -23,3 +23,16 @@ Uses Westfeld & Pfitzmann Pairs-of-Values `(2k, 2k+1)` chi-square with Wilson-Hi
 - **Low-fill scattered LSB** can evade global PoV chi-square completely.
 - **Real-world noisy, high-ISO, or dithered photos** were **not** benchmarked in CI here; PoV chi-square is well known in steganalysis literature to produce elevated false-positive rates on such images.
 - Solid-color or nearly flat images (`df < 5`) cannot be evaluated by PoV and report `low` with an explicit caveat.
+
+## JPEG (`.jpg`, `.jpeg`)
+
+- Stores the encrypted envelope inside ISO/IEC 10918-1 `COM` (`0xFF 0xFE`) comment segments placed immediately before `SOS` (`0xFF 0xDA`).
+- Payloads larger than `65,533` bytes are split across multiple consecutive `COM` segments (each segment's big-endian `u16` length includes the 2 length bytes themselves).
+- Zero re-compression occurs: quantization tables, Huffman tables, `APPn` metadata (EXIF/ICC/JFIF), and `SOS`..EOF scan data are copied byte-for-byte unchanged.
+- Existing `COM` segments are replaced on embed, and a warning is emitted when that happens.
+- Default limits: `max_jpeg_bytes` is `64 MiB` and `max_jpeg_comment_bytes` is `1 MiB`.
+
+### JPEG Detection & Caveats
+- `whisperbit detect` reads `COM` segments and measures byte length, Shannon entropy, and non-ASCII byte count. Any JPEG marker inspector trivially reveals binary data stored in `COM`.
+- Social media platforms, messaging apps, and image re-encoders commonly strip `COM` segments.
+- Cameras and editors occasionally store vendor or ASCII data inside `COM`, so small or plain-text comments can still appear on clean files.

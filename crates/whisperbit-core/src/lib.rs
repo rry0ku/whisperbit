@@ -29,6 +29,7 @@ pub use error::WhisperError;
 pub use formats::flac::{FlacCarrier, detect_flac};
 pub use formats::git::{GitCarrier, MIN_GIT_COMMITS, is_git_repo};
 pub use formats::image::{ImageCarrier, detect_image_format};
+pub use formats::jpeg::{JpegCarrier, detect_jpeg};
 pub use formats::pdf::{PdfCarrier, PdfMethod, detect_pdf};
 pub use formats::qr::QrCarrier;
 pub use formats::wav::{WavCarrier, detect_wav};
@@ -41,6 +42,31 @@ pub fn open_carrier(bytes: &[u8]) -> Result<Box<dyn Carrier>, WhisperError> {
     open_carrier_with_limits(bytes, Limits::default())
 }
 
+/// Identify common unsupported file formats by magic bytes for clearer error messages.
+pub fn identify_unsupported_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("WebP image (convert to PNG, BMP, or JPEG first)");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("GIF image (convert to PNG, BMP, or JPEG first)");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Some("AVIF/HEIC/MP4 container (not supported)");
+    }
+    if bytes.starts_with(b"ID3")
+        || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
+    {
+        return Some("MP3 audio (convert to WAV or FLAC first)");
+    }
+    if bytes.starts_with(b"OggS") {
+        return Some("Ogg audio (convert to WAV or FLAC first)");
+    }
+    if bytes.starts_with(b"PK\x03\x04") {
+        return Some("ZIP archive (not supported)");
+    }
+    None
+}
+
 /// Auto-detect a carrier format strictly from file content bytes and construct
 /// the corresponding [`Carrier`] implementation using custom [`Limits`].
 pub fn open_carrier_with_limits(
@@ -49,6 +75,11 @@ pub fn open_carrier_with_limits(
 ) -> Result<Box<dyn Carrier>, WhisperError> {
     if detect_image_format(bytes).is_some() {
         return Ok(Box::new(ImageCarrier::from_bytes_with_limits(
+            bytes, limits,
+        )?));
+    }
+    if detect_jpeg(bytes) {
+        return Ok(Box::new(JpegCarrier::from_bytes_with_limits(
             bytes, limits,
         )?));
     }
@@ -71,6 +102,11 @@ pub fn open_carrier_with_limits(
         return Ok(Box::new(ZeroWidthTextCarrier::from_bytes_with_limits(
             bytes, limits,
         )?));
+    }
+    if let Some(desc) = identify_unsupported_magic(bytes) {
+        return Err(WhisperError::InvalidInput(format!(
+            "unsupported carrier format: detected {desc}"
+        )));
     }
     Err(WhisperError::UnsupportedFormat)
 }

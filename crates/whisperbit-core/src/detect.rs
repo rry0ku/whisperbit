@@ -19,10 +19,12 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::carrier::{Carrier, Format};
+use crate::crypto::ENVELOPE_OVERHEAD;
 use crate::error::WhisperError;
 use crate::formats::flac::{FlacCarrier, detect_flac};
 use crate::formats::git::GitCarrier;
 use crate::formats::image::{ImageCarrier, detect_image_format};
+use crate::formats::jpeg::{JpegCarrier, detect_jpeg};
 use crate::formats::pdf::{PdfCarrier, PdfMethod, detect_pdf};
 use crate::formats::qr::QrCarrier;
 use crate::formats::wav::{WavCarrier, detect_wav};
@@ -364,6 +366,68 @@ fn detect_qr_report(bytes: &[u8], limits: Limits) -> Result<DetectionReport, Whi
     })
 }
 
+fn shannon_entropy(bytes: &[u8]) -> f64 {
+    if bytes.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u64; 256];
+    for &b in bytes {
+        counts[usize::from(b)] += 1;
+    }
+    let total = bytes.len() as f64;
+    let mut entropy = 0.0f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = c as f64 / total;
+            entropy -= p * p.log2();
+        }
+    }
+    entropy
+}
+
+fn detect_jpeg_report(bytes: &[u8], limits: Limits) -> Result<DetectionReport, WhisperError> {
+    let carrier = JpegCarrier::from_bytes_with_limits(bytes, limits)?;
+    let com = carrier.comment_bytes();
+    let mut findings = Vec::new();
+    let mut likelihood = Likelihood::Low;
+
+    if !com.is_empty() {
+        let entropy = shannon_entropy(com);
+        let non_text_bytes = com
+            .iter()
+            .filter(|&&b| !matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7E))
+            .count();
+        findings.push(DetectionFinding {
+            name: "jpeg_com_segment".to_owned(),
+            score: entropy,
+            detail: format!(
+                "{} bytes in COM segment(s), entropy={entropy:.2} bits/byte, {non_text_bytes} non-ASCII byte(s)",
+                com.len()
+            ),
+        });
+        if com.len() >= ENVELOPE_OVERHEAD && (entropy >= 5.2 || non_text_bytes >= 8) {
+            likelihood = Likelihood::Elevated;
+        } else if non_text_bytes > 0 {
+            likelihood = Likelihood::Moderate;
+        }
+    }
+
+    let caveats = vec![
+        "heuristic only: cameras and editors sometimes store ASCII or vendor data inside JPEG COM segments".to_owned(),
+    ];
+    let summary = format!(
+        "jpeg heuristic likelihood: {likelihood} ({} COM bytes analyzed)",
+        com.len()
+    );
+    Ok(DetectionReport {
+        format: Format::Jpeg,
+        likelihood,
+        summary,
+        findings,
+        caveats,
+    })
+}
+
 /// Run heuristic detection on raw file bytes (auto-detects format, or forces QR when `force_qr`).
 pub fn detect_bytes(
     bytes: &[u8],
@@ -375,6 +439,9 @@ pub fn detect_bytes(
     }
     if detect_image_format(bytes).is_some() {
         return detect_image(bytes, limits);
+    }
+    if detect_jpeg(bytes) {
+        return detect_jpeg_report(bytes, limits);
     }
     if detect_wav(bytes) {
         let wav = WavCarrier::from_bytes_with_limits(bytes, limits)?;
@@ -389,6 +456,11 @@ pub fn detect_bytes(
     }
     if detect_zwtext(bytes) {
         return detect_zwtext_report(bytes, limits);
+    }
+    if let Some(desc) = crate::identify_unsupported_magic(bytes) {
+        return Err(WhisperError::InvalidInput(format!(
+            "unsupported carrier format: detected {desc}"
+        )));
     }
     Err(WhisperError::UnsupportedFormat)
 }

@@ -28,6 +28,7 @@ Hide a password-protected file inside an image, audio clip, text file, PDF, QR c
 | File type | Method | Practical notes | Docs |
 | --- | --- | --- | --- |
 | PNG and BMP images | Flips the least significant bit of pixel color values in a key-seeded order | Preserves grayscale and 16-bit PNGs, skips the alpha channel, and warns if PNG ancillary chunks are dropped | [image.md](docs/formats/image.md) |
+| JPEG (`.jpg`, `.jpeg`) | Stores encrypted envelope inside ISO/IEC 10918-1 `COM` (`0xFF 0xFE`) segments | Zero re-compression and scan data stays byte-identical; stripped by social media and re-encoders, and easy to inspect | [image.md](docs/formats/image.md) |
 | WAV and FLAC audio | Flips the least significant bit of integer PCM samples in a key-seeded order | Changes only bit 0 of each sample; warns on long runs of digital silence | [audio.md](docs/formats/audio.md) |
 | Plain text (`.txt`) | Inserts invisible Unicode characters (`U+200B`, `U+200C`, `U+200D`) between visible characters | Leaves ZWJ emoji intact outside embeddable gaps; easy for automated checks to spot, and chat apps may strip them | [zero-width-text.md](docs/formats/zero-width-text.md) |
 | Git repository | Encodes 5 bits per commit inside author timestamp seconds on a new branch | Leaves existing branches and `HEAD` untouched; requires at least 85 commits; local demo only | [git.md](docs/formats/git.md) |
@@ -213,6 +214,7 @@ Embed into images, audio, or plain text:
 
 ```sh
 whisperbit embed --in cover.png --payload secret.bin --out stego.png
+whisperbit embed --in cover.jpg --payload secret.bin --out stego.jpg
 whisperbit embed --in cover.wav --payload secret.bin --out stego.wav
 whisperbit embed --in cover.flac --payload secret.bin --out stego.flac
 whisperbit embed --in article.txt --payload secret.bin --out stego.txt

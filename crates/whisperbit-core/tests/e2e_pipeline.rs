@@ -170,6 +170,43 @@ fn e2e_wav_and_flac() {
 }
 
 #[test]
+fn e2e_jpeg() {
+    let mut cover = vec![
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x07, b'J', b'F', b'I', b'F', 0x00,
+    ];
+    cover.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00, 0x12, 0x34, 0xFF, 0xD9]);
+    let kdf = test_kdf();
+    let pass = Passphrase::new("e2e-jpeg".to_owned());
+    let payload = b"e2e jpeg com payload";
+
+    assert_eq!(
+        detect_bytes(&cover, false, Limits::default())
+            .unwrap()
+            .likelihood,
+        Likelihood::Low
+    );
+
+    let stego =
+        whisperbit_core::JpegCarrier::from_bytes_with_config(&cover, kdf, Limits::default())
+            .unwrap()
+            .embed(payload, &pass)
+            .unwrap();
+    assert_eq!(
+        detect_bytes(&stego.bytes, false, Limits::default())
+            .unwrap()
+            .likelihood,
+        Likelihood::Elevated
+    );
+
+    let recovered =
+        whisperbit_core::JpegCarrier::from_bytes_with_config(&stego.bytes, kdf, Limits::default())
+            .unwrap()
+            .extract(&pass)
+            .unwrap();
+    assert_eq!(recovered.as_slice(), payload);
+}
+
+#[test]
 fn e2e_zero_width_text() {
     let cover = "Clean text with ZWJ emoji 👨‍👩‍👧‍👦 and normal English prose. ".repeat(14);
     let kdf = test_kdf();

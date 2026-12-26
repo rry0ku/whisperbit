@@ -17,6 +17,12 @@ pub const DEFAULT_MAX_IMAGE_HEIGHT: u32 = 16_384;
 /// Default maximum image decoder memory allocation (128 MiB).
 pub const DEFAULT_MAX_IMAGE_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
+/// Default maximum JPEG carrier size in bytes (64 MiB).
+pub const DEFAULT_MAX_JPEG_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default maximum raw envelope capacity stored across JPEG `COM` segments (1 MiB).
+pub const DEFAULT_MAX_JPEG_COMMENT_BYTES: usize = 1024 * 1024;
+
 /// Default maximum plain-text carrier size (64 MiB).
 pub const DEFAULT_MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -55,6 +61,10 @@ pub struct Limits {
     pub max_pdf_pages: usize,
     /// Maximum raw envelope size for PDF `metadata` and `invisible-text` methods.
     pub max_pdf_metadata_bytes: usize,
+    /// Maximum allowed JPEG carrier size in bytes.
+    pub max_jpeg_bytes: usize,
+    /// Maximum raw envelope capacity stored across JPEG `COM` segments.
+    pub max_jpeg_comment_bytes: usize,
 }
 
 impl Default for Limits {
@@ -70,6 +80,8 @@ impl Default for Limits {
             max_pdf_bytes: DEFAULT_MAX_PDF_BYTES,
             max_pdf_pages: DEFAULT_MAX_PDF_PAGES,
             max_pdf_metadata_bytes: DEFAULT_MAX_PDF_METADATA_BYTES,
+            max_jpeg_bytes: DEFAULT_MAX_JPEG_BYTES,
+            max_jpeg_comment_bytes: DEFAULT_MAX_JPEG_COMMENT_BYTES,
         }
     }
 }

@@ -327,15 +327,23 @@ pub enum Modal {
     Help,
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct TabForm {
+    pub carrier: String,
+    pub payload: String,
+    pub output: String,
+    pub branch: String,
+}
+
 pub struct App {
     pub tab: Tab,
     pub focus_idx: usize,
     pub should_quit: bool,
 
-    pub carrier_input: String,
-    pub payload_input: String,
-    pub output_input: String,
-    pub branch_input: String,
+    pub embed_form: TabForm,
+    pub extract_form: TabForm,
+    pub capacity_form: TabForm,
+    pub detect_form: TabForm,
     pub format: FormatChoice,
     pub pdf_method: PdfMethodChoice,
     pub overwrite: bool,
@@ -362,10 +370,10 @@ impl App {
             tab: Tab::Embed,
             focus_idx: 0,
             should_quit: false,
-            carrier_input: String::new(),
-            payload_input: String::new(),
-            output_input: String::new(),
-            branch_input: String::new(),
+            embed_form: TabForm::default(),
+            extract_form: TabForm::default(),
+            capacity_form: TabForm::default(),
+            detect_form: TabForm::default(),
             format: FormatChoice::Auto,
             pdf_method: PdfMethodChoice::Metadata,
             overwrite: false,
@@ -377,6 +385,24 @@ impl App {
             active_job: None,
             external_finder: detect_external_finder(),
             pending_external_browse: None,
+        }
+    }
+
+    pub fn active_form(&self) -> &TabForm {
+        match self.tab {
+            Tab::Embed => &self.embed_form,
+            Tab::Extract => &self.extract_form,
+            Tab::Capacity => &self.capacity_form,
+            Tab::Detect => &self.detect_form,
+        }
+    }
+
+    fn active_form_mut(&mut self) -> &mut TabForm {
+        match self.tab {
+            Tab::Embed => &mut self.embed_form,
+            Tab::Extract => &mut self.extract_form,
+            Tab::Capacity => &mut self.capacity_form,
+            Tab::Detect => &mut self.detect_form,
         }
     }
 
@@ -408,10 +434,10 @@ impl App {
 
     pub fn field_text(&self, field: FieldId) -> &str {
         match field {
-            FieldId::Carrier => &self.carrier_input,
-            FieldId::Payload => &self.payload_input,
-            FieldId::Output => &self.output_input,
-            FieldId::Branch => &self.branch_input,
+            FieldId::Carrier => &self.active_form().carrier,
+            FieldId::Payload => &self.active_form().payload,
+            FieldId::Output => &self.active_form().output,
+            FieldId::Branch => &self.active_form().branch,
             FieldId::Passphrase => self.passphrase.as_str(),
             FieldId::ConfirmPassphrase => self.confirm_passphrase.as_str(),
             _ => "",
@@ -420,10 +446,10 @@ impl App {
 
     fn field_text_mut(&mut self, field: FieldId) -> Option<&mut String> {
         match field {
-            FieldId::Carrier => Some(&mut self.carrier_input),
-            FieldId::Payload => Some(&mut self.payload_input),
-            FieldId::Output => Some(&mut self.output_input),
-            FieldId::Branch => Some(&mut self.branch_input),
+            FieldId::Carrier => Some(&mut self.active_form_mut().carrier),
+            FieldId::Payload => Some(&mut self.active_form_mut().payload),
+            FieldId::Output => Some(&mut self.active_form_mut().output),
+            FieldId::Branch => Some(&mut self.active_form_mut().branch),
             FieldId::Passphrase => Some(&mut *self.passphrase),
             FieldId::ConfirmPassphrase => Some(&mut *self.confirm_passphrase),
             _ => None,
@@ -471,6 +497,11 @@ impl App {
         };
         match rx.try_recv() {
             Ok(Ok(outcome)) => {
+                if let Some((stego_path, branch_opt)) = outcome.embed_output_hint {
+                    self.extract_form.carrier = stego_path.to_string_lossy().into_owned();
+                    self.extract_form.branch = branch_opt.unwrap_or_default();
+                    self.extract_form.output.clear();
+                }
                 self.result = ResultState::Done {
                     is_error: false,
                     title: outcome.title,
@@ -517,12 +548,12 @@ impl App {
         if self.is_busy() {
             return;
         }
-        let branch = non_empty_opt(&self.branch_input);
+        let branch = non_empty_opt(&self.active_form().branch);
         let req = match self.tab {
             Tab::Embed => {
-                let carrier = self.carrier_input.trim();
-                let payload = self.payload_input.trim();
-                let out = self.output_input.trim();
+                let carrier = self.embed_form.carrier.trim();
+                let payload = self.embed_form.payload.trim();
+                let out = self.embed_form.output.trim();
                 if carrier.is_empty() {
                     self.set_error("Cover file or Git repository path is required.");
                     return;
@@ -553,14 +584,18 @@ impl App {
                 }
             }
             Tab::Extract => {
-                let carrier = self.carrier_input.trim();
-                let out = self.output_input.trim();
+                let carrier = self.extract_form.carrier.trim();
+                let out = self.extract_form.output.trim();
                 if carrier.is_empty() {
                     self.set_error("Stego file or Git repository path is required.");
                     return;
                 }
                 if out.is_empty() {
                     self.set_error("Output file path is required.");
+                    return;
+                }
+                if carrier == out {
+                    self.set_error("Output file must be different from the input stego file.");
                     return;
                 }
                 let pw = std::mem::replace(&mut self.passphrase, Zeroizing::new(String::new()));
@@ -576,21 +611,21 @@ impl App {
                 }
             }
             Tab::Capacity => {
-                let paths = split_paths(&self.carrier_input);
+                let paths = split_paths(&self.capacity_form.carrier);
                 if paths.is_empty() {
                     self.set_error("Enter at least one carrier file or Git repository path.");
                     return;
                 }
                 JobRequest::Capacity {
                     carrier_paths: paths,
-                    payload_path: non_empty_opt(&self.payload_input).map(PathBuf::from),
+                    payload_path: non_empty_opt(&self.capacity_form.payload).map(PathBuf::from),
                     branch,
                     pdf_method: self.pdf_method,
                     format: self.format,
                 }
             }
             Tab::Detect => {
-                let paths = split_paths(&self.carrier_input);
+                let paths = split_paths(&self.detect_form.carrier);
                 if paths.is_empty() {
                     self.set_error("Enter at least one file or Git repository path.");
                     return;
@@ -933,7 +968,7 @@ mod tests {
         app.handle_key(press(KeyCode::Char('2')));
         assert!(!app.should_quit);
         assert_eq!(app.tab, Tab::Embed);
-        assert_eq!(app.carrier_input, "q2");
+        assert_eq!(app.embed_form.carrier, "q2");
 
         app.handle_key(alt('3'));
         assert_eq!(app.tab, Tab::Capacity);
@@ -951,15 +986,27 @@ mod tests {
             ResultState::Done { is_error: true, lines, .. } if lines[0].contains("Cover")
         ));
 
-        app.carrier_input = "a.png".to_owned();
-        app.payload_input = "p.bin".to_owned();
-        app.output_input = "out.png".to_owned();
+        app.embed_form.carrier = "a.png".to_owned();
+        app.embed_form.payload = "p.bin".to_owned();
+        app.embed_form.output = "out.png".to_owned();
         app.passphrase = Zeroizing::new("one".to_owned());
         app.confirm_passphrase = Zeroizing::new("two".to_owned());
         app.submit();
         assert!(matches!(
             &app.result,
             ResultState::Done { is_error: true, lines, .. } if lines[0].contains("match")
+        ));
+
+        // Extract tab is isolated from Embed and rejects carrier == output
+        app.switch_tab(Tab::Extract);
+        assert!(app.extract_form.carrier.is_empty());
+        assert!(app.extract_form.output.is_empty());
+        app.extract_form.carrier = "same.png".to_owned();
+        app.extract_form.output = "same.png".to_owned();
+        app.submit();
+        assert!(matches!(
+            &app.result,
+            ResultState::Done { is_error: true, lines, .. } if lines[0].contains("different")
         ));
     }
 
@@ -1039,7 +1086,7 @@ mod tests {
         app.handle_key(press(KeyCode::Char('o')));
         app.handle_key(press(KeyCode::Enter));
         assert!(app.modal.is_none());
-        assert_eq!(app.carrier_input, file.to_string_lossy());
+        assert_eq!(app.embed_form.carrier, file.to_string_lossy());
 
         // Space picks current directory
         app.modal = Some(Modal::FilePicker(FilePicker::open(
@@ -1047,14 +1094,14 @@ mod tests {
             sub.clone(),
         )));
         app.handle_key(press(KeyCode::Char(' ')));
-        assert_eq!(app.carrier_input, sub.to_string_lossy());
+        assert_eq!(app.embed_form.carrier, sub.to_string_lossy());
 
         // Esc closes without modifying when filter is empty
-        app.carrier_input = "keep.png".to_owned();
+        app.embed_form.carrier = "keep.png".to_owned();
         app.modal = Some(Modal::FilePicker(FilePicker::open(FieldId::Carrier, sub)));
         app.handle_key(press(KeyCode::Esc));
         assert!(app.modal.is_none());
-        assert_eq!(app.carrier_input, "keep.png");
+        assert_eq!(app.embed_form.carrier, "keep.png");
     }
 
     #[test]
@@ -1097,5 +1144,23 @@ mod tests {
         let outcome2 = rx2.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         assert!(outcome2.title.contains("Detection finished"));
         assert!(outcome2.lines[0].contains("[LOW]"));
+    }
+
+    #[test]
+    fn successful_embed_autofills_extract_source_and_clears_output() {
+        let mut app = App::new();
+        app.extract_form.output = "stale.txt".to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(crate::tui::ops::JobOutcome {
+            title: "Embedded".to_owned(),
+            lines: vec![],
+            warnings: vec![],
+            embed_output_hint: Some((PathBuf::from("/tmp/stego.jpg"), None)),
+        }))
+        .unwrap();
+        app.active_job = Some(rx);
+        app.poll_job();
+        assert_eq!(app.extract_form.carrier, "/tmp/stego.jpg");
+        assert!(app.extract_form.output.is_empty());
     }
 }
