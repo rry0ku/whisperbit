@@ -12,41 +12,50 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Embed an encrypted payload into a carrier file.
+    /// Embed an encrypted payload into a carrier file or Git repository.
     Embed {
-        /// Path to the input carrier file.
+        /// Path to the input carrier file (or Git repository directory).
         #[arg(long = "in")]
         input: PathBuf,
         /// Path to the secret payload file.
         #[arg(long)]
         payload: PathBuf,
-        /// Path to write the output carrier file.
+        /// Output carrier file path, or new branch name for Git repositories.
         #[arg(long)]
         out: PathBuf,
-        /// Allow overwriting an existing output file.
+        /// Source branch/ref for Git repositories (defaults to HEAD).
+        #[arg(long)]
+        branch: Option<String>,
+        /// Allow overwriting an existing output file (never overwrites Git branches).
         #[arg(long)]
         force: bool,
     },
-    /// Extract and decrypt a hidden payload from a carrier file.
+    /// Extract and decrypt a hidden payload from a carrier file or Git repository.
     Extract {
-        /// Path to the carrier file.
+        /// Path to the carrier file (or Git repository directory).
         #[arg(long = "in")]
         input: PathBuf,
         /// Path to write the extracted payload.
         #[arg(long)]
         out: PathBuf,
+        /// Branch/ref to read for Git repositories (defaults to HEAD).
+        #[arg(long)]
+        branch: Option<String>,
         /// Allow overwriting an existing output file.
         #[arg(long)]
         force: bool,
     },
-    /// Inspect embedding capacity of one or more carrier files.
+    /// Inspect embedding capacity of one or more carrier files or Git repositories.
     Capacity {
-        /// Carrier files to inspect.
+        /// Carrier files (or Git repository directories) to inspect.
         #[arg(required = true)]
         files: Vec<PathBuf>,
         /// Optional payload file used to recommend the best-fitting carrier.
         #[arg(long)]
         payload: Option<PathBuf>,
+        /// Branch/ref to inspect for Git repositories (defaults to HEAD).
+        #[arg(long)]
+        branch: Option<String>,
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
@@ -92,6 +101,7 @@ mod tests {
                 payload,
                 out,
                 force,
+                ..
             } => {
                 assert_eq!(input, PathBuf::from("cover.png"));
                 assert_eq!(payload, PathBuf::from("secret.bin"));
@@ -114,7 +124,9 @@ mod tests {
         ])
         .unwrap();
         match cli.command {
-            Command::Extract { input, out, force } => {
+            Command::Extract {
+                input, out, force, ..
+            } => {
                 assert_eq!(input, PathBuf::from("stego.png"));
                 assert_eq!(out, PathBuf::from("recovered.bin"));
                 assert!(!force);
@@ -140,6 +152,7 @@ mod tests {
                 files,
                 payload,
                 json,
+                ..
             } => {
                 assert_eq!(files.len(), 2);
                 assert_eq!(payload, Some(PathBuf::from("msg.txt")));

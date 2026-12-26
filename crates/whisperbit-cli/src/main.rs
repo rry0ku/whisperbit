@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::Parser;
 use serde::Serialize;
-use whisperbit_core::{DEFAULT_MAX_PAYLOAD_BYTES, Format, WhisperError, open_carrier};
+use whisperbit_core::{
+    Carrier, DEFAULT_MAX_PAYLOAD_BYTES, Format, GitCarrier, WhisperError, is_git_repo, open_carrier,
+};
 
 use crate::cli::{Cli, Command};
 use crate::io::{prompt_passphrase, read_file_bounded, write_file_safe};
@@ -35,10 +37,29 @@ fn main() -> anyhow::Result<()> {
             input,
             payload,
             out,
+            branch,
             force,
         } => {
-            let carrier_bytes = read_file_bounded(&input, MAX_CARRIER_FILE_BYTES)?;
             let payload_bytes = read_file_bounded(&payload, MAX_PAYLOAD_FILE_BYTES)?;
+            if is_git_repo(&input) {
+                let target_branch = out
+                    .to_str()
+                    .context("target Git branch name must be valid UTF-8")?
+                    .to_owned();
+                let carrier = GitCarrier::open(&input)
+                    .with_source_ref(branch)
+                    .with_target_branch(target_branch.clone());
+                let passphrase = prompt_passphrase(true)?;
+                let output = carrier.embed(&payload_bytes, &passphrase)?;
+                for warning in &output.warnings {
+                    eprintln!("warning: {warning}");
+                }
+                let tip = String::from_utf8_lossy(&output.bytes);
+                println!("created branch '{target_branch}' at {}", tip.trim());
+                return Ok(());
+            }
+
+            let carrier_bytes = read_file_bounded(&input, MAX_CARRIER_FILE_BYTES)?;
             let carrier = open_carrier(&carrier_bytes)?;
             let passphrase = prompt_passphrase(true)?;
             let output = carrier.embed(&payload_bytes, &passphrase)?;
@@ -48,17 +69,29 @@ fn main() -> anyhow::Result<()> {
             write_file_safe(&out, &output.bytes, force)?;
             Ok(())
         }
-        Command::Extract { input, out, force } => {
-            let carrier_bytes = read_file_bounded(&input, MAX_CARRIER_FILE_BYTES)?;
-            let carrier = open_carrier(&carrier_bytes)?;
+        Command::Extract {
+            input,
+            out,
+            branch,
+            force,
+        } => {
             let passphrase = prompt_passphrase(false)?;
-            let plaintext = carrier.extract(&passphrase)?;
+            let plaintext = if is_git_repo(&input) {
+                GitCarrier::open(&input)
+                    .with_source_ref(branch)
+                    .extract(&passphrase)?
+            } else {
+                let carrier_bytes = read_file_bounded(&input, MAX_CARRIER_FILE_BYTES)?;
+                let carrier = open_carrier(&carrier_bytes)?;
+                carrier.extract(&passphrase)?
+            };
             write_file_safe(&out, plaintext.as_slice(), force)?;
             Ok(())
         }
         Command::Capacity {
             files,
             payload,
+            branch,
             json,
         } => {
             let payload_len: Option<usize> = match payload {
@@ -74,10 +107,18 @@ fn main() -> anyhow::Result<()> {
 
             let mut entries = Vec::with_capacity(files.len());
             for path in files {
-                match read_file_bounded(&path, MAX_CARRIER_FILE_BYTES)
-                    .and_then(|bytes| open_carrier(&bytes).map_err(anyhow::Error::from))
-                    .and_then(|carrier| carrier.capacity().map_err(anyhow::Error::from))
-                {
+                let result = if is_git_repo(&path) {
+                    GitCarrier::open(&path)
+                        .with_source_ref(branch.clone())
+                        .capacity()
+                        .map_err(anyhow::Error::from)
+                } else {
+                    read_file_bounded(&path, MAX_CARRIER_FILE_BYTES)
+                        .and_then(|bytes| open_carrier(&bytes).map_err(anyhow::Error::from))
+                        .and_then(|carrier| carrier.capacity().map_err(anyhow::Error::from))
+                };
+
+                match result {
                     Ok(info) => {
                         let fits = payload_len.map(|len| info.usable_bytes >= len);
                         entries.push(CapacityEntry {

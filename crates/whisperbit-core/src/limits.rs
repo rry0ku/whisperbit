@@ -20,6 +20,9 @@ pub const DEFAULT_MAX_IMAGE_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 /// Default maximum plain-text carrier size (64 MiB).
 pub const DEFAULT_MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
+/// Default maximum number of Git commits walked along first-parent history.
+pub const DEFAULT_MAX_GIT_COMMITS: usize = 100_000;
+
 /// Configurable resource limits for hostile-input protection across carriers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -35,6 +38,8 @@ pub struct Limits {
     pub max_image_decode_alloc_bytes: u64,
     /// Maximum allowed plain-text carrier size in bytes.
     pub max_text_bytes: usize,
+    /// Maximum number of Git commits walked along first-parent history.
+    pub max_git_commits: usize,
 }
 
 impl Default for Limits {
@@ -46,6 +51,7 @@ impl Default for Limits {
             max_image_height: DEFAULT_MAX_IMAGE_HEIGHT,
             max_image_decode_alloc_bytes: DEFAULT_MAX_IMAGE_DECODE_ALLOC_BYTES,
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
+            max_git_commits: DEFAULT_MAX_GIT_COMMITS,
         }
     }
 }

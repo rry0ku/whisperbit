@@ -17,6 +17,7 @@ pub enum Format {
     Flac,
     #[serde(rename = "text")]
     ZeroWidthText,
+    Git,
 }
 
 impl std::fmt::Display for Format {
@@ -27,6 +28,7 @@ impl std::fmt::Display for Format {
             Format::Wav => f.write_str("wav"),
             Format::Flac => f.write_str("flac"),
             Format::ZeroWidthText => f.write_str("text"),
+            Format::Git => f.write_str("git"),
         }
     }
 }
