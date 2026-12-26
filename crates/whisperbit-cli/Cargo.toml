@@ -16,7 +16,9 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+crossterm.workspace = true
 indicatif.workspace = true
+ratatui.workspace = true
 rayon.workspace = true
 rpassword.workspace = true
 serde.workspace = true

@@ -33,11 +33,13 @@ impl From<CliPdfMethod> for PdfMethod {
 #[command(name = "whisperbit", version, about)]
 pub struct Cli {
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Launch the interactive terminal user interface.
+    Tui,
     /// Embed an encrypted payload into a carrier file or Git repository.
     Embed {
         /// Path to the input carrier file (or Git repository directory).
@@ -147,13 +149,13 @@ mod tests {
         ])
         .unwrap();
         match cli.command {
-            Command::Embed {
+            Some(Command::Embed {
                 input,
                 payload,
                 out,
                 force,
                 ..
-            } => {
+            }) => {
                 assert_eq!(input, PathBuf::from("cover.png"));
                 assert_eq!(payload, PathBuf::from("secret.bin"));
                 assert_eq!(out, PathBuf::from("stego.png"));
@@ -175,9 +177,9 @@ mod tests {
         ])
         .unwrap();
         match cli.command {
-            Command::Extract {
+            Some(Command::Extract {
                 input, out, force, ..
-            } => {
+            }) => {
                 assert_eq!(input, vec![PathBuf::from("stego.png")]);
                 assert_eq!(out, PathBuf::from("recovered.bin"));
                 assert!(!force);
@@ -199,12 +201,12 @@ mod tests {
         ])
         .unwrap();
         match cli.command {
-            Command::Capacity {
+            Some(Command::Capacity {
                 files,
                 payload,
                 json,
                 ..
-            } => {
+            }) => {
                 assert_eq!(files.len(), 2);
                 assert_eq!(payload, Some(PathBuf::from("msg.txt")));
                 assert!(json);
@@ -217,7 +219,7 @@ mod tests {
     fn parse_detect_command() {
         let cli = Cli::try_parse_from(["whisperbit", "detect", "sample.png", "--json"]).unwrap();
         match cli.command {
-            Command::Detect { files, json, .. } => {
+            Some(Command::Detect { files, json, .. }) => {
                 assert_eq!(files, vec![PathBuf::from("sample.png")]);
                 assert!(json);
             }
@@ -240,5 +242,17 @@ mod tests {
             "nope",
         ]);
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn no_subcommand_parses_as_none() {
+        let cli = Cli::try_parse_from(["whisperbit"]).unwrap();
+        assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn parse_tui_command() {
+        let cli = Cli::try_parse_from(["whisperbit", "tui"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Tui)));
     }
 }

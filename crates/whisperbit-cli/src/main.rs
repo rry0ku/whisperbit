@@ -2,13 +2,14 @@
 
 mod cli;
 mod io;
+mod tui;
 
 use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -78,7 +79,21 @@ fn make_progress_bar(len: usize, suppress: bool) -> ProgressBar {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
-    match cli.command {
+    let command = match cli.command {
+        Some(Command::Tui) => return tui::run(),
+        None => {
+            if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+                return tui::run();
+            }
+            Cli::command().print_help()?;
+            println!();
+            return Ok(());
+        }
+        Some(cmd) => cmd,
+    };
+
+    match command {
+        Command::Tui => tui::run(),
         Command::Embed {
             input,
             payload,

@@ -13,6 +13,7 @@ Hide a password-protected file inside an image, audio clip, text file, PDF, QR c
 - [How Encryption and Safety Work](#how-encryption-and-safety-work)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
+- [Interactive TUI](#interactive-tui)
 - [Commands and Flags](#commands-and-flags)
 - [Examples](#examples)
 - [Caveats](#caveats)
@@ -97,6 +98,29 @@ Run heuristic detection on the output:
 ```sh
 whisperbit detect stego.png
 ```
+
+## Interactive TUI
+
+Run `whisperbit` with no arguments (in an interactive terminal) or `whisperbit tui` to open the terminal interface. All CLI subcommands continue to work unchanged.
+
+```sh
+whisperbit
+# or explicitly:
+whisperbit tui
+```
+
+The interface has four tabs (`Embed`, `Extract`, `Capacity`, `Detect`), a built-in file browser, masked passphrase entry that clears from memory after submit or tab switch, and non-blocking background jobs so Argon2id does not freeze the screen.
+
+| Key | Action |
+| --- | --- |
+| `Alt+1` to `Alt+4` | Switch tabs (`Embed`, `Extract`, `Capacity`, `Detect`) |
+| `Tab` / `Shift+Tab` / `Up` / `Down` | Move focus between fields |
+| `F2` or `Ctrl+O` | Open the file browser on any path field (`Space` picks a directory for Git repos) |
+| `Space` / `Left` / `Right` | Toggle format, PDF method, or overwrite option |
+| `Ctrl+R` | Run the active tab |
+| `PageUp` / `PageDown` | Scroll the results pane |
+| `F1` | Open help and keybindings |
+| `Ctrl+Q` or `Ctrl+C` | Clear passphrases and quit |
 
 ## Commands and Flags
 
