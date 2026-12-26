@@ -57,6 +57,11 @@ impl Passphrase {
         Self(Zeroizing::new(value))
     }
 
+    /// Wrap an already-[`Zeroizing`] passphrase string without allocating a second copy.
+    pub fn from_zeroizing(value: Zeroizing<String>) -> Self {
+        Self(value)
+    }
+
     /// Borrow the passphrase bytes for key derivation.
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()

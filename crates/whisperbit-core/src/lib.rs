@@ -48,7 +48,9 @@ pub fn open_carrier_with_limits(
     limits: Limits,
 ) -> Result<Box<dyn Carrier>, WhisperError> {
     if detect_image_format(bytes).is_some() {
-        return Ok(Box::new(ImageCarrier::from_bytes(bytes)?));
+        return Ok(Box::new(ImageCarrier::from_bytes_with_limits(
+            bytes, limits,
+        )?));
     }
     if detect_wav(bytes) {
         return Ok(Box::new(WavCarrier::from_bytes_with_limits(bytes, limits)?));

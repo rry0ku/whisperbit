@@ -3,8 +3,9 @@
 mod cli;
 mod io;
 
+use std::collections::HashSet;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use clap::Parser;
@@ -38,6 +39,29 @@ struct DetectEntry {
     file: PathBuf,
     report: Option<DetectionReport>,
     error: Option<String>,
+}
+
+fn plan_batch_extract_outputs(
+    inputs: &[PathBuf],
+    out_dir: &Path,
+) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
+    let mut seen = HashSet::with_capacity(inputs.len());
+    let mut plan = Vec::with_capacity(inputs.len());
+    for path in inputs {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("payload");
+        let dest = out_dir.join(format!("{name}.extracted"));
+        if !seen.insert(dest.clone()) {
+            bail!(
+                "batch output filename collision: multiple inputs map to {}",
+                dest.display()
+            );
+        }
+        plan.push((path.clone(), dest));
+    }
+    Ok(plan)
 }
 
 fn make_progress_bar(len: usize, suppress: bool) -> ProgressBar {
@@ -115,8 +139,13 @@ fn main() -> anyhow::Result<()> {
             format,
             force,
         } => {
-            let passphrase = prompt_passphrase(false)?;
+            for path in &input {
+                if !path.exists() {
+                    bail!("input path does not exist: {}", path.display());
+                }
+            }
             if input.len() == 1 {
+                let passphrase = prompt_passphrase(false)?;
                 let single = &input[0];
                 let plaintext = if is_git_repo(single) {
                     GitCarrier::open(single)
@@ -145,13 +174,15 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
 
-            // Batch extract: treat `--out` as an output directory
+            // Batch extract: plan non-colliding destinations before prompting or spawning workers
+            let batch_plan = plan_batch_extract_outputs(&input, &out)?;
+            let passphrase = prompt_passphrase(false)?;
             std::fs::create_dir_all(&out)
                 .with_context(|| format!("failed to create output directory {}", out.display()))?;
-            let pb = make_progress_bar(input.len(), false);
-            let results: Vec<(PathBuf, anyhow::Result<PathBuf>)> = input
+            let pb = make_progress_bar(batch_plan.len(), false);
+            let results: Vec<(PathBuf, anyhow::Result<PathBuf>)> = batch_plan
                 .par_iter()
-                .map(|path| {
+                .map(|(path, dest)| {
                     let res = (|| -> anyhow::Result<PathBuf> {
                         let plaintext = if is_git_repo(path) {
                             GitCarrier::open(path)
@@ -169,17 +200,15 @@ fn main() -> anyhow::Result<()> {
                                     Limits::default(),
                                 )?)
                             } else {
+                                if method.is_some() {
+                                    bail!("--method is only supported for PDF carriers");
+                                }
                                 open_carrier(&bytes)?
                             };
                             carrier.extract(&passphrase)?
                         };
-                        let name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("payload");
-                        let dest = out.join(format!("{name}.extracted"));
-                        write_file_safe(&dest, plaintext.as_slice(), force)?;
-                        Ok(dest)
+                        write_file_safe(dest, plaintext.as_slice(), force)?;
+                        Ok(dest.clone())
                     })();
                     pb.inc(1);
                     (path.clone(), res)
@@ -389,5 +418,25 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_extract_plan_rejects_colliding_basenames() {
+        let out_dir = Path::new("/tmp/out");
+        let distinct = vec![PathBuf::from("dir1/a.png"), PathBuf::from("dir2/b.png")];
+        let plan = plan_batch_extract_outputs(&distinct, out_dir).unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].1, out_dir.join("a.png.extracted"));
+        assert_eq!(plan[1].1, out_dir.join("b.png.extracted"));
+
+        let colliding = vec![PathBuf::from("dir1/a.png"), PathBuf::from("dir2/a.png")];
+        let err = plan_batch_extract_outputs(&colliding, out_dir).unwrap_err();
+        assert!(err.to_string().contains("collision"));
     }
 }

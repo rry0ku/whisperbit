@@ -7,7 +7,6 @@ use whisperbit_core::Passphrase;
 use zeroize::Zeroizing;
 
 /// Read a file into memory while enforcing a hard upper byte limit.
-#[allow(dead_code)]
 pub fn read_file_bounded(path: &Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
     let file = File::open(path)
         .with_context(|| format!("failed to open input file {}", path.display()))?;
@@ -40,7 +39,6 @@ pub fn read_file_bounded(path: &Path, max_bytes: u64) -> anyhow::Result<Vec<u8>>
 }
 
 /// Write `data` to `path`, refusing to overwrite existing files unless `force` is true.
-#[allow(dead_code)]
 pub fn write_file_safe(path: &Path, data: &[u8], force: bool) -> anyhow::Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true);
@@ -70,7 +68,6 @@ pub fn write_file_safe(path: &Path, data: &[u8], force: bool) -> anyhow::Result<
 }
 
 /// Prompt interactively for a passphrase without echoing it to the terminal.
-#[allow(dead_code)]
 pub fn prompt_passphrase(confirm: bool) -> anyhow::Result<Passphrase> {
     let first = Zeroizing::new(
         rpassword::prompt_password("Passphrase: ").context("failed to read passphrase")?,
@@ -86,7 +83,7 @@ pub fn prompt_passphrase(confirm: bool) -> anyhow::Result<Passphrase> {
         }
     }
 
-    Ok(Passphrase::new(first.to_string()))
+    Ok(Passphrase::from_zeroizing(first))
 }
 
 #[cfg(test)]

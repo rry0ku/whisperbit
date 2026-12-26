@@ -158,32 +158,72 @@ fn safe_single_byte_fonts(doc: &Document, page_id: ObjectId) -> HashSet<Vec<u8>>
     safe
 }
 
-/// Collect existing font resource names on `page_id` and return the first free
-/// name among `Fwb0`, `Fwb1`, ...
-fn pick_non_colliding_font_name(doc: &Document, page_id: ObjectId) -> Vec<u8> {
-    let mut existing = HashSet::new();
-    if let Ok(page_dict) = doc.get_dictionary(page_id)
-        && let Ok(res_obj) = page_dict.get(b"Resources")
-    {
-        let res_dict = match res_obj {
-            Object::Dictionary(d) => Some(d),
-            Object::Reference(rid) => doc.get_dictionary(*rid).ok(),
-            _ => None,
+/// Walk `page_id` and its `/Parent` chain to find the nearest `/Resources` dictionary.
+/// Returns a cloned copy (resolving indirect references) so callers never shadow
+/// inherited fonts or XObjects when adding a page-level resource.
+fn find_inherited_resources(doc: &Document, page_id: ObjectId) -> Option<Dictionary> {
+    let mut current_id = Some(page_id);
+    let mut visited = HashSet::new();
+
+    while let Some(obj_id) = current_id {
+        if !visited.insert(obj_id) {
+            break;
+        }
+        let Ok(dict) = doc.get_dictionary(obj_id) else {
+            break;
         };
-        if let Some(res) = res_dict
-            && let Ok(fonts_obj) = res.get(b"Font")
-        {
-            let fonts_dict = match fonts_obj {
+        if let Ok(res_obj) = dict.get(b"Resources") {
+            let res_dict = match res_obj {
                 Object::Dictionary(d) => Some(d),
-                Object::Reference(fid) => doc.get_dictionary(*fid).ok(),
+                Object::Reference(rid) => doc.get_dictionary(*rid).ok(),
                 _ => None,
             };
-            if let Some(fonts) = fonts_dict {
-                for (name, _) in fonts.iter() {
-                    existing.insert(name.clone());
+            if let Some(res) = res_dict {
+                return Some(res.clone());
+            }
+        }
+        current_id = dict.get(b"Parent").and_then(Object::as_reference).ok();
+    }
+
+    None
+}
+
+/// Collect existing font resource names on `page_id` (including inherited `/Parent`
+/// resources) and return the first free name among `Fwb0`, `Fwb1`, ...
+fn pick_non_colliding_font_name(doc: &Document, page_id: ObjectId) -> Vec<u8> {
+    let mut existing = HashSet::new();
+    let mut current_id = Some(page_id);
+    let mut visited = HashSet::new();
+
+    while let Some(obj_id) = current_id {
+        if !visited.insert(obj_id) {
+            break;
+        }
+        let Ok(dict) = doc.get_dictionary(obj_id) else {
+            break;
+        };
+        if let Ok(res_obj) = dict.get(b"Resources") {
+            let res_dict = match res_obj {
+                Object::Dictionary(d) => Some(d),
+                Object::Reference(rid) => doc.get_dictionary(*rid).ok(),
+                _ => None,
+            };
+            if let Some(res) = res_dict
+                && let Ok(fonts_obj) = res.get(b"Font")
+            {
+                let fonts_dict = match fonts_obj {
+                    Object::Dictionary(d) => Some(d),
+                    Object::Reference(fid) => doc.get_dictionary(*fid).ok(),
+                    _ => None,
+                };
+                if let Some(fonts) = fonts_dict {
+                    for (name, _) in fonts.iter() {
+                        existing.insert(name.clone());
+                    }
                 }
             }
         }
+        current_id = dict.get(b"Parent").and_then(Object::as_reference).ok();
     }
 
     let mut idx: usize = 0;
@@ -197,6 +237,10 @@ fn pick_non_colliding_font_name(doc: &Document, page_id: ObjectId) -> Vec<u8> {
 }
 
 /// Ensure `page_id` has a `/Resources` -> `/Font` dictionary and insert `font_name -> font_id`.
+///
+/// When `page_id` inherits `/Resources` from an ancestor `/Pages` node, the inherited
+/// dictionary (and any indirect `/Font` dictionary inside it) is cloned onto the page
+/// so existing inherited fonts/images are preserved without mutating shared parent objects.
 fn register_page_font(
     doc: &mut Document,
     page_id: ObjectId,
@@ -208,10 +252,11 @@ fn register_page_font(
         .map_err(|e| WhisperError::InvalidInput(format!("cannot read PDF page 1: {e}")))?
         .clone();
 
-    let res_ref_opt = page_dict.get(b"Resources").ok().and_then(|o| match o {
+    let direct_res_ref_opt = page_dict.get(b"Resources").ok().and_then(|o| match o {
         Object::Reference(rid) => Some(*rid),
         _ => None,
     });
+    let has_direct_resources = page_dict.has(b"Resources");
 
     let mut res_dict = match page_dict.get(b"Resources") {
         Ok(Object::Dictionary(d)) => d.clone(),
@@ -219,13 +264,17 @@ fn register_page_font(
             .get_dictionary(*rid)
             .map_err(|e| WhisperError::InvalidInput(format!("cannot read PDF /Resources: {e}")))?
             .clone(),
-        _ => Dictionary::new(),
+        _ => find_inherited_resources(doc, page_id).unwrap_or_default(),
     };
 
-    let font_ref_opt = res_dict.get(b"Font").ok().and_then(|o| match o {
-        Object::Reference(fid) => Some(*fid),
-        _ => None,
-    });
+    let font_ref_opt = if has_direct_resources {
+        res_dict.get(b"Font").ok().and_then(|o| match o {
+            Object::Reference(fid) => Some(*fid),
+            _ => None,
+        })
+    } else {
+        None
+    };
 
     let mut font_dict = match res_dict.get(b"Font") {
         Ok(Object::Dictionary(d)) => d.clone(),
@@ -244,7 +293,7 @@ fn register_page_font(
         res_dict.set(b"Font", Object::Dictionary(font_dict));
     }
 
-    if let Some(rid) = res_ref_opt {
+    if let Some(rid) = direct_res_ref_opt {
         doc.set_object(rid, Object::Dictionary(res_dict));
     } else {
         let mut updated_page = page_dict;
@@ -470,6 +519,15 @@ impl PdfCarrier {
                         "Tj" if in_text && mode == 3 => {
                             if let Some(Object::String(b, _)) = op.operands.first() {
                                 buf.extend_from_slice(b);
+                            }
+                        }
+                        "TJ" if in_text && mode == 3 => {
+                            if let Some(Object::Array(items)) = op.operands.first() {
+                                for item in items {
+                                    if let Object::String(b, _) = item {
+                                        buf.extend_from_slice(b);
+                                    }
+                                }
                             }
                         }
                         _ => {}
@@ -1325,5 +1383,128 @@ mod tests {
         for bad in [&b""[..], &b"%PDF-"[..], &b"not a pdf"[..]] {
             assert!(PdfCarrier::from_bytes(bad).is_err());
         }
+    }
+
+    #[test]
+    fn invisible_text_preserves_inherited_page_resources() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let inherited_fonts = doc.add_object(dictionary! {
+            "F1" => font_id,
+            "Fwb0" => font_id,
+        });
+        let content_id = doc.add_object(lopdf::Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf (Hello inherited) Tj ET".to_vec(),
+        ));
+        // Page has NO direct /Resources; it inherits them from /Pages.
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content_id,
+        });
+        let pages = dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+            "Resources" => dictionary! {
+                "Font" => inherited_fonts,
+            },
+        };
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+
+        let pass = Passphrase::new("inherit-pw".to_owned());
+        let carrier = PdfCarrier::from_bytes_with_config(
+            &buf,
+            PdfMethod::InvisibleText,
+            test_kdf(),
+            Limits::default(),
+        )
+        .unwrap();
+        let stego = carrier.embed(b"secret payload", &pass).unwrap();
+
+        // Extraction succeeds
+        let out = PdfCarrier::from_bytes_with_config(
+            &stego.bytes,
+            PdfMethod::InvisibleText,
+            test_kdf(),
+            Limits::default(),
+        )
+        .unwrap()
+        .extract(&pass)
+        .unwrap();
+        assert_eq!(out.as_slice(), b"secret payload");
+
+        // Page 1 still has inherited /F1 and picked /Fwb1 instead of colliding with /Fwb0
+        let out_doc = Document::load_mem(&stego.bytes).unwrap();
+        let p1 = *out_doc.get_pages().values().next().unwrap();
+        let p1_dict = out_doc.get_dictionary(p1).unwrap();
+        let res = p1_dict.get(b"Resources").unwrap().as_dict().unwrap();
+        let fonts = res.get(b"Font").unwrap().as_dict().unwrap();
+        assert!(fonts.has(b"F1"), "inherited /F1 must be preserved");
+        assert!(fonts.has(b"Fwb0"), "inherited /Fwb0 must be preserved");
+        assert!(
+            fonts.has(b"Fwb1"),
+            "new font must avoid colliding with inherited /Fwb0"
+        );
+    }
+
+    #[test]
+    fn detection_signals_counts_invisible_text_in_tj_array() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let hex_a = "0123456789abcdef".repeat(4); // 64 chars
+        let hex_b = "fedcba9876543210".repeat(4); // 64 chars
+        let stream_data = format!("BT 3 Tr /F1 1 Tf [({hex_a}) -1 ({hex_b})] TJ ET");
+        let content_id =
+            doc.add_object(lopdf::Stream::new(dictionary! {}, stream_data.into_bytes()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            "Contents" => content_id,
+        });
+        let pages = dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        };
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+
+        let carrier = PdfCarrier::from_bytes_with_config(
+            &buf,
+            PdfMethod::InvisibleText,
+            test_kdf(),
+            Limits::default(),
+        )
+        .unwrap();
+        let (_, inv_hex, _) = carrier.detection_signals();
+        assert_eq!(inv_hex, 128);
     }
 }

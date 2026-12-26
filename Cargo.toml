@@ -10,6 +10,7 @@ exclude = ["fuzz"]
 edition = "2024"
 version = "0.1.0"
 license = "MIT"
+repository = "https://github.com/rry0ku/whisperbit"
 rust-version = "1.89"
 
 [workspace.lints.rust]

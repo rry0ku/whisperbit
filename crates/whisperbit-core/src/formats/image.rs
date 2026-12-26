@@ -2,15 +2,16 @@ use std::io::Cursor;
 
 use image::codecs::bmp::{BmpDecoder, BmpEncoder};
 use image::codecs::png::{PngDecoder, PngEncoder};
-use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, Limits};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, Limits as ImageLimits};
 use zeroize::Zeroizing;
 
 use crate::carrier::{CapacityInfo, Carrier, EmbedOutput, Format};
 use crate::crypto::{
-    DEFAULT_MAX_PAYLOAD_BYTES, ENCRYPTED_HEADER_LEN, ENVELOPE_OVERHEAD, KdfParams, Passphrase,
-    SALT_LEN, TAG_LEN, decrypt_header, decrypt_payload, derive_keys, seal_with_keys,
+    ENCRYPTED_HEADER_LEN, ENVELOPE_OVERHEAD, KdfParams, Passphrase, SALT_LEN, TAG_LEN,
+    decrypt_header, decrypt_payload, derive_keys, seal_with_keys,
 };
 use crate::error::WhisperError;
+use crate::limits::Limits;
 use crate::lsb::{SALT_BITS, ScatterIter, bits_to_bytes, bytes_to_bits};
 
 /// Maximum permitted image width in pixels.
@@ -36,12 +37,12 @@ pub fn detect_image_format(bytes: &[u8]) -> Option<Format> {
     }
 }
 
-fn decoder_limits() -> Limits {
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_IMAGE_WIDTH);
-    limits.max_image_height = Some(MAX_IMAGE_HEIGHT);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
-    limits
+fn decoder_limits(limits: &Limits) -> ImageLimits {
+    let mut img_limits = ImageLimits::default();
+    img_limits.max_image_width = Some(limits.max_image_width);
+    img_limits.max_image_height = Some(limits.max_image_height);
+    img_limits.max_alloc = Some(limits.max_image_decode_alloc_bytes);
+    img_limits
 }
 
 /// Inspect PNG header bytes before decoding to reject indexed/palette images
@@ -370,20 +371,35 @@ pub struct ImageCarrier {
 impl ImageCarrier {
     /// Decode and validate a PNG or BMP image from raw bytes using production KDF settings.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, WhisperError> {
-        Self::from_bytes_with_kdf(bytes, KdfParams::default())
+        Self::from_bytes_with_limits(bytes, Limits::default())
+    }
+
+    /// Decode and validate a PNG or BMP image from raw bytes using custom [`Limits`].
+    pub fn from_bytes_with_limits(bytes: &[u8], limits: Limits) -> Result<Self, WhisperError> {
+        Self::from_bytes_with_config(bytes, KdfParams::default(), limits)
     }
 
     /// Decode and validate a PNG or BMP image using custom KDF settings (for tests/fuzzing).
     #[doc(hidden)]
     pub fn from_bytes_with_kdf(bytes: &[u8], kdf: KdfParams) -> Result<Self, WhisperError> {
+        Self::from_bytes_with_config(bytes, kdf, Limits::default())
+    }
+
+    /// Decode and validate a PNG or BMP image using custom KDF and [`Limits`] settings.
+    #[doc(hidden)]
+    pub fn from_bytes_with_config(
+        bytes: &[u8],
+        kdf: KdfParams,
+        limits: Limits,
+    ) -> Result<Self, WhisperError> {
         let format = detect_image_format(bytes).ok_or(WhisperError::UnsupportedFormat)?;
-        let limits = decoder_limits();
+        let img_limits = decoder_limits(&limits);
 
         let (img, icc_profile, exif_metadata, dropped_png_chunks) = match format {
             Format::Png => {
                 reject_indexed_png(bytes)?;
                 let dropped = scan_dropped_png_chunks(bytes);
-                let mut decoder = PngDecoder::with_limits(Cursor::new(bytes), limits)
+                let mut decoder = PngDecoder::with_limits(Cursor::new(bytes), img_limits)
                     .map_err(|e| WhisperError::InvalidInput(format!("invalid PNG image: {e}")))?;
                 let icc = decoder.icc_profile().ok().flatten();
                 let exif = decoder.exif_metadata().ok().flatten();
@@ -396,7 +412,7 @@ impl ImageCarrier {
                 reject_indexed_bmp(bytes)?;
                 let mut decoder = BmpDecoder::new(Cursor::new(bytes))
                     .map_err(|e| WhisperError::InvalidInput(format!("invalid BMP image: {e}")))?;
-                decoder.set_limits(limits).map_err(|e| {
+                decoder.set_limits(img_limits).map_err(|e| {
                     WhisperError::InvalidInput(format!("BMP image exceeds limits: {e}"))
                 })?;
                 let icc = decoder.icc_profile().ok().flatten();
@@ -424,7 +440,7 @@ impl ImageCarrier {
             exif_metadata,
             dropped_png_chunks,
             kdf,
-            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            max_payload_bytes: limits.max_payload_bytes,
         })
     }
 
@@ -971,5 +987,26 @@ mod tests {
         }
         let dropped = scan_dropped_png_chunks(&buf);
         assert_eq!(dropped, vec!["tEXt".to_owned()]);
+    }
+
+    #[test]
+    fn from_bytes_with_limits_enforces_dimensions() {
+        let img = sample_rgb8(16, 16);
+        let mut cover = Vec::new();
+        PngEncoder::new(&mut cover)
+            .write_image(
+                img.as_bytes(),
+                img.width(),
+                img.height(),
+                img.color().into(),
+            )
+            .unwrap();
+
+        let tight = Limits {
+            max_image_width: 8,
+            ..Limits::default()
+        };
+        assert!(ImageCarrier::from_bytes_with_limits(&cover, tight).is_err());
+        assert!(ImageCarrier::from_bytes_with_limits(&cover, Limits::default()).is_ok());
     }
 }

@@ -142,8 +142,8 @@ fn likelihood_from_p(p: f64) -> Likelihood {
     }
 }
 
-fn detect_image(bytes: &[u8]) -> Result<DetectionReport, WhisperError> {
-    let carrier = ImageCarrier::from_bytes(bytes)?;
+fn detect_image(bytes: &[u8], limits: Limits) -> Result<DetectionReport, WhisperError> {
+    let carrier = ImageCarrier::from_bytes_with_limits(bytes, limits)?;
     let low_bytes = carrier.embeddable_low_bytes();
     let mut findings = Vec::new();
     let mut caveats = vec![
@@ -332,8 +332,8 @@ fn detect_pdf_report(bytes: &[u8], limits: Limits) -> Result<DetectionReport, Wh
     })
 }
 
-fn detect_qr_report(bytes: &[u8]) -> Result<DetectionReport, WhisperError> {
-    let carrier = QrCarrier::from_bytes(bytes)?;
+fn detect_qr_report(bytes: &[u8], limits: Limits) -> Result<DetectionReport, WhisperError> {
+    let carrier = QrCarrier::from_bytes_with_limits(bytes, limits)?;
     let (bad_blocks, total_blocks) = carrier.rs_syndrome_stats();
     let likelihood = if bad_blocks > 0 {
         Likelihood::Elevated
@@ -371,10 +371,10 @@ pub fn detect_bytes(
     limits: Limits,
 ) -> Result<DetectionReport, WhisperError> {
     if force_qr {
-        return detect_qr_report(bytes);
+        return detect_qr_report(bytes, limits);
     }
     if detect_image_format(bytes).is_some() {
-        return detect_image(bytes);
+        return detect_image(bytes, limits);
     }
     if detect_wav(bytes) {
         let wav = WavCarrier::from_bytes_with_limits(bytes, limits)?;
@@ -408,7 +408,7 @@ pub fn detect_git_repo(
     let mut sec_28_31 = 0usize;
 
     for &(author_s, committer_s) in &pairs {
-        if author_s != committer_s && (author_s - committer_s).abs() < 60 {
+        if author_s != committer_s && author_s.abs_diff(committer_s) < 60 {
             same_min_mismatch += 1;
         }
         let sec = author_s.rem_euclid(60);

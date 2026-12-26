@@ -343,7 +343,12 @@ pub struct QrCarrier {
 impl QrCarrier {
     /// Decode a QR code from a PNG/BMP image using production KDF and default limits.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, WhisperError> {
-        Self::from_bytes_with_config(bytes, KdfParams::default(), Limits::default())
+        Self::from_bytes_with_limits(bytes, Limits::default())
+    }
+
+    /// Decode a QR code from a PNG/BMP image using production KDF and custom [`Limits`].
+    pub fn from_bytes_with_limits(bytes: &[u8], limits: Limits) -> Result<Self, WhisperError> {
+        Self::from_bytes_with_config(bytes, KdfParams::default(), limits)
     }
 
     /// Decode a QR code from a PNG/BMP image with custom KDF and limits (for tests/fuzzing).
