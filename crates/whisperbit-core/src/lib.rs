@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
 //! Core library for `whisperbit`, containing encryption, the [`Carrier`] trait,
-//! hybrid LSB scattering, and format-specific steganography implementations.
+//! configurable [`Limits`], hybrid LSB scattering, and format-specific
+//! steganography implementations.
 //!
 //! This crate performs no terminal I/O.
 
@@ -9,6 +10,7 @@ pub mod carrier;
 pub mod crypto;
 pub mod error;
 pub mod formats;
+pub mod limits;
 pub mod lsb;
 
 pub use carrier::{CapacityInfo, Carrier, EmbedOutput, Format};
@@ -19,13 +21,33 @@ pub use crypto::{
     seal_with_keys,
 };
 pub use error::WhisperError;
+pub use formats::flac::{FlacCarrier, detect_flac};
 pub use formats::image::{ImageCarrier, detect_image_format};
+pub use formats::wav::{WavCarrier, detect_wav};
+pub use limits::Limits;
 
 /// Auto-detect a carrier format strictly from file content bytes and construct
-/// the corresponding [`Carrier`] implementation.
+/// the corresponding [`Carrier`] implementation using default [`Limits`].
 pub fn open_carrier(bytes: &[u8]) -> Result<Box<dyn Carrier>, WhisperError> {
+    open_carrier_with_limits(bytes, Limits::default())
+}
+
+/// Auto-detect a carrier format strictly from file content bytes and construct
+/// the corresponding [`Carrier`] implementation using custom [`Limits`].
+pub fn open_carrier_with_limits(
+    bytes: &[u8],
+    limits: Limits,
+) -> Result<Box<dyn Carrier>, WhisperError> {
     if detect_image_format(bytes).is_some() {
         return Ok(Box::new(ImageCarrier::from_bytes(bytes)?));
+    }
+    if detect_wav(bytes) {
+        return Ok(Box::new(WavCarrier::from_bytes_with_limits(bytes, limits)?));
+    }
+    if detect_flac(bytes) {
+        return Ok(Box::new(FlacCarrier::from_bytes_with_limits(
+            bytes, limits,
+        )?));
     }
     Err(WhisperError::UnsupportedFormat)
 }

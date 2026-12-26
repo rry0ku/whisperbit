@@ -13,7 +13,7 @@ use whisperbit_core::{DEFAULT_MAX_PAYLOAD_BYTES, Format, WhisperError, open_carr
 use crate::cli::{Cli, Command};
 use crate::io::{prompt_passphrase, read_file_bounded, write_file_safe};
 
-const MAX_CARRIER_FILE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_CARRIER_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PAYLOAD_FILE_BYTES: u64 = DEFAULT_MAX_PAYLOAD_BYTES as u64;
 
 #[derive(Debug, Serialize)]

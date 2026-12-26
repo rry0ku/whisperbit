@@ -20,6 +20,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install reference flac tool
+        run: sudo apt-get update && sudo apt-get install -y flac
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 

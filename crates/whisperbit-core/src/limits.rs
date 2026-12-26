@@ -1,0 +1,52 @@
+use crate::crypto::DEFAULT_MAX_PAYLOAD_BYTES;
+
+/// Estimated peak memory bytes per decoded PCM sample across in-memory copies
+/// during embed/extract (4B stored `Vec<i32>` + 4B working clone + ~4B output buffer).
+pub const PCM_BYTES_PER_SAMPLE_BUDGET: usize = 12;
+
+/// Default maximum memory budget for decoded PCM audio (1 GiB, ~89.4M samples,
+/// roughly 17 minutes of 44.1 kHz stereo audio).
+pub const DEFAULT_MAX_AUDIO_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Default maximum image width in pixels.
+pub const DEFAULT_MAX_IMAGE_WIDTH: u32 = 16_384;
+
+/// Default maximum image height in pixels.
+pub const DEFAULT_MAX_IMAGE_HEIGHT: u32 = 16_384;
+
+/// Default maximum image decoder memory allocation (128 MiB).
+pub const DEFAULT_MAX_IMAGE_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Configurable resource limits for hostile-input protection across carriers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Maximum allowed plaintext payload size in bytes.
+    pub max_payload_bytes: usize,
+    /// Peak memory budget for decoded PCM audio (accounting for in-memory copies).
+    pub max_audio_memory_bytes: usize,
+    /// Maximum permitted image width in pixels.
+    pub max_image_width: u32,
+    /// Maximum permitted image height in pixels.
+    pub max_image_height: u32,
+    /// Maximum memory allocation permitted inside the image decoder.
+    pub max_image_decode_alloc_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            max_audio_memory_bytes: DEFAULT_MAX_AUDIO_MEMORY_BYTES,
+            max_image_width: DEFAULT_MAX_IMAGE_WIDTH,
+            max_image_height: DEFAULT_MAX_IMAGE_HEIGHT,
+            max_image_decode_alloc_bytes: DEFAULT_MAX_IMAGE_DECODE_ALLOC_BYTES,
+        }
+    }
+}
+
+impl Limits {
+    /// Maximum number of interleaved PCM samples allowed under `max_audio_memory_bytes`.
+    pub fn max_pcm_samples(&self) -> usize {
+        self.max_audio_memory_bytes / PCM_BYTES_PER_SAMPLE_BUDGET
+    }
+}

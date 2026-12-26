@@ -406,6 +406,7 @@ impl ImageCarrier {
                 })?;
                 (img, icc, exif, Vec::new())
             }
+            _ => return Err(WhisperError::UnsupportedFormat),
         };
 
         let width = img.width();
@@ -471,6 +472,7 @@ impl ImageCarrier {
                     .write_image(&raw, self.width, self.height, self.color_type.into())
                     .map_err(|e| WhisperError::InvalidInput(format!("BMP encode failed: {e}")))?;
             }
+            _ => return Err(WhisperError::UnsupportedFormat),
         }
 
         Ok((out, warnings))

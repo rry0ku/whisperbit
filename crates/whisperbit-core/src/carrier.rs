@@ -13,6 +13,8 @@ use crate::error::WhisperError;
 pub enum Format {
     Png,
     Bmp,
+    Wav,
+    Flac,
 }
 
 impl std::fmt::Display for Format {
@@ -20,6 +22,8 @@ impl std::fmt::Display for Format {
         match self {
             Format::Png => f.write_str("png"),
             Format::Bmp => f.write_str("bmp"),
+            Format::Wav => f.write_str("wav"),
+            Format::Flac => f.write_str("flac"),
         }
     }
 }

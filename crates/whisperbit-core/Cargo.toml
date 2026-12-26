@@ -11,7 +11,10 @@ workspace = true
 [dependencies]
 aes-gcm.workspace = true
 argon2.workspace = true
+claxon.workspace = true
+flacenc.workspace = true
 hkdf.workspace = true
+hound.workspace = true
 image.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
@@ -22,3 +25,4 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true

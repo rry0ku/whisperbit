@@ -17,3 +17,17 @@ path = "fuzz_targets/fuzz_image.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_wav"
+path = "fuzz_targets/fuzz_wav.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_flac"
+path = "fuzz_targets/fuzz_flac.rs"
+test = false
+doc = false
+bench = false
