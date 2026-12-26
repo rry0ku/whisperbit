@@ -20,8 +20,8 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install reference flac tool
-        run: sudo apt-get update && sudo apt-get install -y flac
+      - name: Install reference flac and poppler-utils tools
+        run: sudo apt-get update && sudo apt-get install -y flac poppler-utils
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2

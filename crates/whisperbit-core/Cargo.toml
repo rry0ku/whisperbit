@@ -17,6 +17,7 @@ gix.workspace = true
 hkdf.workspace = true
 hound.workspace = true
 image.workspace = true
+lopdf.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
 serde.workspace = true

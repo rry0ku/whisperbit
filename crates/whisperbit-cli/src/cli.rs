@@ -1,6 +1,25 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use whisperbit_core::PdfMethod;
+
+/// Selectable embedding/extraction method for PDF carriers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliPdfMethod {
+    Metadata,
+    InvisibleText,
+    WordSpacing,
+}
+
+impl From<CliPdfMethod> for PdfMethod {
+    fn from(value: CliPdfMethod) -> Self {
+        match value {
+            CliPdfMethod::Metadata => PdfMethod::Metadata,
+            CliPdfMethod::InvisibleText => PdfMethod::InvisibleText,
+            CliPdfMethod::WordSpacing => PdfMethod::WordSpacing,
+        }
+    }
+}
 
 /// Multi-format steganography toolkit that hides encrypted data in files.
 #[derive(Debug, Parser)]
@@ -26,6 +45,9 @@ pub enum Command {
         /// Source branch/ref for Git repositories (defaults to HEAD).
         #[arg(long)]
         branch: Option<String>,
+        /// Embedding method for PDF carriers (defaults to metadata).
+        #[arg(long, value_enum)]
+        method: Option<CliPdfMethod>,
         /// Allow overwriting an existing output file (never overwrites Git branches).
         #[arg(long)]
         force: bool,
@@ -41,6 +63,9 @@ pub enum Command {
         /// Branch/ref to read for Git repositories (defaults to HEAD).
         #[arg(long)]
         branch: Option<String>,
+        /// Extraction method for PDF carriers (defaults to metadata).
+        #[arg(long, value_enum)]
+        method: Option<CliPdfMethod>,
         /// Allow overwriting an existing output file.
         #[arg(long)]
         force: bool,
@@ -56,6 +81,9 @@ pub enum Command {
         /// Branch/ref to inspect for Git repositories (defaults to HEAD).
         #[arg(long)]
         branch: Option<String>,
+        /// Method to inspect for PDF carriers (defaults to metadata).
+        #[arg(long, value_enum)]
+        method: Option<CliPdfMethod>,
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,

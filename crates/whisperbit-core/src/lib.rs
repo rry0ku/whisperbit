@@ -24,6 +24,7 @@ pub use error::WhisperError;
 pub use formats::flac::{FlacCarrier, detect_flac};
 pub use formats::git::{GitCarrier, MIN_GIT_COMMITS, is_git_repo};
 pub use formats::image::{ImageCarrier, detect_image_format};
+pub use formats::pdf::{PdfCarrier, PdfMethod, detect_pdf};
 pub use formats::wav::{WavCarrier, detect_wav};
 pub use formats::zwtext::{ZeroWidthTextCarrier, detect_zwtext};
 pub use limits::Limits;
@@ -49,6 +50,13 @@ pub fn open_carrier_with_limits(
     if detect_flac(bytes) {
         return Ok(Box::new(FlacCarrier::from_bytes_with_limits(
             bytes, limits,
+        )?));
+    }
+    if detect_pdf(bytes) {
+        return Ok(Box::new(PdfCarrier::from_bytes_with_method(
+            bytes,
+            PdfMethod::default(),
+            limits,
         )?));
     }
     if detect_zwtext(bytes) {

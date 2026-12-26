@@ -23,6 +23,15 @@ pub const DEFAULT_MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// Default maximum number of Git commits walked along first-parent history.
 pub const DEFAULT_MAX_GIT_COMMITS: usize = 100_000;
 
+/// Default maximum PDF carrier size (64 MiB).
+pub const DEFAULT_MAX_PDF_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default maximum PDF page count.
+pub const DEFAULT_MAX_PDF_PAGES: usize = 1_000;
+
+/// Default maximum raw envelope capacity for PDF metadata / invisible-text methods (64 KiB).
+pub const DEFAULT_MAX_PDF_METADATA_BYTES: usize = 64 * 1024;
+
 /// Configurable resource limits for hostile-input protection across carriers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -40,6 +49,12 @@ pub struct Limits {
     pub max_text_bytes: usize,
     /// Maximum number of Git commits walked along first-parent history.
     pub max_git_commits: usize,
+    /// Maximum allowed PDF carrier size in bytes before invoking `lopdf::Document::load_mem`.
+    pub max_pdf_bytes: usize,
+    /// Maximum allowed PDF page count.
+    pub max_pdf_pages: usize,
+    /// Maximum raw envelope size for PDF `metadata` and `invisible-text` methods.
+    pub max_pdf_metadata_bytes: usize,
 }
 
 impl Default for Limits {
@@ -52,6 +67,9 @@ impl Default for Limits {
             max_image_decode_alloc_bytes: DEFAULT_MAX_IMAGE_DECODE_ALLOC_BYTES,
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
             max_git_commits: DEFAULT_MAX_GIT_COMMITS,
+            max_pdf_bytes: DEFAULT_MAX_PDF_BYTES,
+            max_pdf_pages: DEFAULT_MAX_PDF_PAGES,
+            max_pdf_metadata_bytes: DEFAULT_MAX_PDF_METADATA_BYTES,
         }
     }
 }

@@ -38,3 +38,10 @@ path = "fuzz_targets/fuzz_zwtext.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_pdf"
+path = "fuzz_targets/fuzz_pdf.rs"
+test = false
+doc = false
+bench = false

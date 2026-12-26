@@ -18,6 +18,7 @@ pub enum Format {
     #[serde(rename = "text")]
     ZeroWidthText,
     Git,
+    Pdf,
 }
 
 impl std::fmt::Display for Format {
@@ -29,6 +30,7 @@ impl std::fmt::Display for Format {
             Format::Flac => f.write_str("flac"),
             Format::ZeroWidthText => f.write_str("text"),
             Format::Git => f.write_str("git"),
+            Format::Pdf => f.write_str("pdf"),
         }
     }
 }
