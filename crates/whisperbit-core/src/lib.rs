@@ -24,6 +24,7 @@ pub use error::WhisperError;
 pub use formats::flac::{FlacCarrier, detect_flac};
 pub use formats::image::{ImageCarrier, detect_image_format};
 pub use formats::wav::{WavCarrier, detect_wav};
+pub use formats::zwtext::{ZeroWidthTextCarrier, detect_zwtext};
 pub use limits::Limits;
 
 /// Auto-detect a carrier format strictly from file content bytes and construct
@@ -46,6 +47,11 @@ pub fn open_carrier_with_limits(
     }
     if detect_flac(bytes) {
         return Ok(Box::new(FlacCarrier::from_bytes_with_limits(
+            bytes, limits,
+        )?));
+    }
+    if detect_zwtext(bytes) {
+        return Ok(Box::new(ZeroWidthTextCarrier::from_bytes_with_limits(
             bytes, limits,
         )?));
     }

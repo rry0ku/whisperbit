@@ -15,6 +15,8 @@ pub enum Format {
     Bmp,
     Wav,
     Flac,
+    #[serde(rename = "text")]
+    ZeroWidthText,
 }
 
 impl std::fmt::Display for Format {
@@ -24,6 +26,7 @@ impl std::fmt::Display for Format {
             Format::Bmp => f.write_str("bmp"),
             Format::Wav => f.write_str("wav"),
             Format::Flac => f.write_str("flac"),
+            Format::ZeroWidthText => f.write_str("text"),
         }
     }
 }

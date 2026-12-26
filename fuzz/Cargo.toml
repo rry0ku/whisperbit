@@ -31,3 +31,10 @@ path = "fuzz_targets/fuzz_flac.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_zwtext"
+path = "fuzz_targets/fuzz_zwtext.rs"
+test = false
+doc = false
+bench = false
