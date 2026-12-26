@@ -211,6 +211,15 @@ impl GitCarrier {
         self
     }
 
+    /// Expose `(author_seconds, committer_seconds)` pairs newest-to-oldest for detection.
+    pub(crate) fn commit_timestamp_pairs(&self) -> Result<Vec<(i64, i64)>, WhisperError> {
+        let (_repo, commits) = self.load_commits()?;
+        Ok(commits
+            .iter()
+            .map(|(_, c)| (c.author.time.seconds, c.committer.time.seconds))
+            .collect())
+    }
+
     fn load_commits(&self) -> Result<(gix::Repository, Vec<(ObjectId, GixCommit)>), WhisperError> {
         let repo = gix::open(&self.repo_path).map_err(|e| {
             WhisperError::InvalidInput(format!(

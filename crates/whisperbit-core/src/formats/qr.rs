@@ -30,6 +30,45 @@ use crate::limits::Limits;
 const QUIET_ZONE_MODULES: u32 = 4;
 const MODULE_SCALE_PX: u32 = 4;
 
+fn gf256_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut prod = 0u8;
+    for _ in 0..8 {
+        if (b & 1) != 0 {
+            prod ^= a;
+        }
+        let hi = (a & 0x80) != 0;
+        a <<= 1;
+        if hi {
+            a ^= 0x1D; // primitive poly x^8 + x^4 + x^3 + x^2 + 1 (0x11D)
+        }
+        b >>= 1;
+    }
+    prod
+}
+
+fn gf256_pow2(exp: usize) -> u8 {
+    let mut r = 1u8;
+    for _ in 0..exp {
+        r = gf256_mul(r, 2);
+    }
+    r
+}
+
+/// Evaluate Reed-Solomon syndromes `S_k = poly(2^k)` for `k = 0..ec_per_block`.
+fn has_nonzero_rs_syndrome(block: &[u8], ec_per_block: usize) -> bool {
+    for k in 0..ec_per_block {
+        let alpha = gf256_pow2(k);
+        let mut acc = 0u8;
+        for &coeff in block {
+            acc = gf256_mul(acc, alpha) ^ coeff;
+        }
+        if acc != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 fn mask_bit(mask: u16, y: usize, x: usize) -> bool {
     match mask {
         0 => (y + x).is_multiple_of(2),
@@ -350,6 +389,54 @@ impl QrCarrier {
     /// Maximum altered EC codewords per RS block under the 50% safety margin.
     pub fn budget_per_block(&self) -> usize {
         self.layout.budget_per_block
+    }
+
+    /// Count `(blocks_with_nonzero_syndrome, total_blocks)` across every RS block
+    /// using GF(256) with primitive polynomial `0x11D` (ISO/IEC 18004).
+    pub(crate) fn rs_syndrome_stats(&self) -> (usize, usize) {
+        let version = self.meta.version.0;
+        let ver = &VERSION_TABLE[version];
+        let sb = &ver.ecc[usize::from(self.meta.ecc_level)];
+        let coords = codeword_bit_coords(version);
+
+        // Read all raw unmasked codewords from the module matrix
+        let total_cw = ver.data_bytes;
+        let mut ds = vec![0u8; total_cw];
+        for (cw_idx, out_byte) in ds.iter_mut().enumerate() {
+            let mut b = 0u8;
+            for bit_pos in 0..8usize {
+                if let Some(&(y, x)) = coords.get(cw_idx * 8 + bit_pos) {
+                    let unmasked = self.modules[y * self.size + x] ^ mask_bit(self.meta.mask, y, x);
+                    b = (b << 1) | u8::from(unmasked);
+                }
+            }
+            *out_byte = b;
+        }
+
+        let bc = self.layout.total_blocks;
+        let ec_per_block = self.layout.ec_per_block;
+        let ecc_offset = self.layout.ecc_offset;
+
+        let mut bad_blocks = 0usize;
+        for i in 0..bc {
+            let is_long = i >= sb.ns;
+            let dw = if is_long { sb.dw + 1 } else { sb.dw };
+            let mut block = Vec::with_capacity(dw + ec_per_block);
+            for j in 0..sb.dw {
+                block.push(ds[j * bc + i]);
+            }
+            if is_long {
+                block.push(ds[sb.dw * bc + (i - sb.ns)]);
+            }
+            for j in 0..ec_per_block {
+                block.push(ds[ecc_offset + j * bc + i]);
+            }
+            if has_nonzero_rs_syndrome(&block, ec_per_block) {
+                bad_blocks += 1;
+            }
+        }
+
+        (bad_blocks, bc)
     }
 }
 

@@ -28,9 +28,11 @@ flacenc = "0.5"
 gix = { version = "0.90", default-features = false, features = ["revision", "sha1"] }
 hkdf = "0.13"
 hound = "3.5"
+indicatif = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 lopdf = "0.48"
 qrcode = { version = "0.14", default-features = false }
+rayon = "1.12"
 rqrr = "0.11"
 sha2 = "0.11"
 rand = "0.10"

@@ -28,3 +28,4 @@ This format is **immediately exposed** to anyone who inspects the repository:
 - Diffing the new branch against the source branch shows duplicated commits with identical trees/messages and altered author seconds.
 - Over many commits, seconds `28..31` occur at roughly 2× the frequency of `0..27` and `32..59`.
 - Stripped `gpgsig` headers are also obvious.
+- **False-positive caveat for `whisperbit detect`:** legitimate `git commit --amend`, `git rebase`, `git cherry-pick`, and squash-merges also create author vs. committer timestamp mismatches (including same-minute mismatches), so that heuristic alone is not proof of steganography.

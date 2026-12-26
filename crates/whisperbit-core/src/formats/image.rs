@@ -510,6 +510,38 @@ impl ImageCarrier {
     pub fn icc_profile(&self) -> Option<&[u8]> {
         self.icc_profile.as_deref()
     }
+
+    /// Low byte of every embeddable channel sample (used by PoV chi-square detection).
+    pub(crate) fn embeddable_low_bytes(&self) -> Vec<u8> {
+        match &self.storage {
+            PixelStorage::U8 {
+                samples,
+                total_channels,
+                embed_channels,
+            } => {
+                let mut out = Vec::with_capacity(samples.len());
+                for (i, &v) in samples.iter().enumerate() {
+                    if i % total_channels < *embed_channels {
+                        out.push(v);
+                    }
+                }
+                out
+            }
+            PixelStorage::U16 {
+                samples,
+                total_channels,
+                embed_channels,
+            } => {
+                let mut out = Vec::with_capacity(samples.len());
+                for (i, &v) in samples.iter().enumerate() {
+                    if i % total_channels < *embed_channels {
+                        out.push((v & 0xFF) as u8);
+                    }
+                }
+                out
+            }
+        }
+    }
 }
 
 impl Carrier for ImageCarrier {

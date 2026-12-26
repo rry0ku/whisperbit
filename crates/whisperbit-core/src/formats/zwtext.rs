@@ -422,6 +422,13 @@ impl ZeroWidthTextCarrier {
 
         Ok(Self { text, kdf, limits })
     }
+
+    /// Count `(occupied_zw_gaps, total_embeddable_gaps)` for heuristic detection.
+    pub(crate) fn count_gap_zw_chars(&self) -> (usize, usize) {
+        let parsed = parse_text_slots(&self.text);
+        let occupied = parsed.slots.iter().filter(|&&(_, t)| t.is_some()).count();
+        (occupied, parsed.slots.len())
+    }
 }
 
 impl Carrier for ZeroWidthTextCarrier {

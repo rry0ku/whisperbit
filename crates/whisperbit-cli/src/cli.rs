@@ -62,12 +62,12 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Extract and decrypt a hidden payload from a carrier file or Git repository.
+    /// Extract and decrypt hidden payload(s) from carrier file(s) or a Git repository.
     Extract {
-        /// Path to the carrier file (or Git repository directory).
-        #[arg(long = "in")]
-        input: PathBuf,
-        /// Path to write the extracted payload.
+        /// Path(s) to carrier file(s) (or a single Git repository directory).
+        #[arg(long = "in", required = true)]
+        input: Vec<PathBuf>,
+        /// Output file path (single input) or output directory (multiple inputs).
         #[arg(long)]
         out: PathBuf,
         /// Branch/ref to read for Git repositories (defaults to HEAD).
@@ -79,7 +79,7 @@ pub enum Command {
         /// Override auto-detected format (use `qr` for QR code RS steganography).
         #[arg(long, value_enum)]
         format: Option<CliFormat>,
-        /// Allow overwriting an existing output file.
+        /// Allow overwriting existing output file(s).
         #[arg(long)]
         force: bool,
     },
@@ -104,10 +104,17 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Run heuristic steganography detection on a file.
+    /// Run heuristic steganography detection on one or more files or Git repositories.
     Detect {
-        /// File to analyze.
-        file: PathBuf,
+        /// Files (or Git repository directories) to analyze.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Branch/ref to inspect for Git repositories (defaults to HEAD).
+        #[arg(long)]
+        branch: Option<String>,
+        /// Override auto-detected format (use `qr` for QR code RS analysis).
+        #[arg(long, value_enum)]
+        format: Option<CliFormat>,
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
@@ -171,7 +178,7 @@ mod tests {
             Command::Extract {
                 input, out, force, ..
             } => {
-                assert_eq!(input, PathBuf::from("stego.png"));
+                assert_eq!(input, vec![PathBuf::from("stego.png")]);
                 assert_eq!(out, PathBuf::from("recovered.bin"));
                 assert!(!force);
             }
@@ -210,8 +217,8 @@ mod tests {
     fn parse_detect_command() {
         let cli = Cli::try_parse_from(["whisperbit", "detect", "sample.png", "--json"]).unwrap();
         match cli.command {
-            Command::Detect { file, json } => {
-                assert_eq!(file, PathBuf::from("sample.png"));
+            Command::Detect { files, json, .. } => {
+                assert_eq!(files, vec![PathBuf::from("sample.png")]);
                 assert!(json);
             }
             _ => panic!("expected Detect command"),

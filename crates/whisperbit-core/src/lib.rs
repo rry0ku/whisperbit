@@ -8,6 +8,7 @@
 
 pub mod carrier;
 pub mod crypto;
+pub mod detect;
 pub mod error;
 pub mod formats;
 pub mod limits;
@@ -19,6 +20,10 @@ pub use crypto::{
     FORMAT_VERSION_V1, HEADER_PLAINTEXT_LEN, Header, KdfParams, Passphrase, SALT_LEN,
     SealedEnvelope, TAG_LEN, decrypt_header, decrypt_payload, derive_keys, open, seal,
     seal_with_keys,
+};
+pub use detect::{
+    DetectionFinding, DetectionReport, Likelihood, POV_ELEVATED_P_THRESHOLD,
+    POV_MODERATE_P_THRESHOLD, detect_bytes, detect_git_repo,
 };
 pub use error::WhisperError;
 pub use formats::flac::{FlacCarrier, detect_flac};

@@ -3,14 +3,17 @@
 mod cli;
 mod io;
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use indicatif::{ProgressBar, ProgressStyle};
+use rayon::prelude::*;
 use serde::Serialize;
 use whisperbit_core::{
-    Carrier, DEFAULT_MAX_PAYLOAD_BYTES, Format, GitCarrier, Limits, PdfCarrier, PdfMethod,
-    QrCarrier, WhisperError, detect_pdf, is_git_repo, open_carrier,
+    Carrier, DEFAULT_MAX_PAYLOAD_BYTES, DetectionReport, Format, GitCarrier, Limits, PdfCarrier,
+    PdfMethod, QrCarrier, detect_bytes, detect_git_repo, detect_pdf, is_git_repo, open_carrier,
 };
 
 use crate::cli::{Cli, CliFormat, Command};
@@ -28,6 +31,24 @@ struct CapacityEntry {
     fits: Option<bool>,
     recommended: bool,
     error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DetectEntry {
+    file: PathBuf,
+    report: Option<DetectionReport>,
+    error: Option<String>,
+}
+
+fn make_progress_bar(len: usize, suppress: bool) -> ProgressBar {
+    if suppress || len <= 1 || !std::io::stderr().is_terminal() {
+        return ProgressBar::hidden();
+    }
+    let pb = ProgressBar::new(len as u64);
+    if let Ok(style) = ProgressStyle::with_template("[{pos}/{len}] {bar:30} {msg}") {
+        pb.set_style(style);
+    }
+    pb
 }
 
 fn main() -> anyhow::Result<()> {
@@ -95,30 +116,90 @@ fn main() -> anyhow::Result<()> {
             force,
         } => {
             let passphrase = prompt_passphrase(false)?;
-            let plaintext = if is_git_repo(&input) {
-                GitCarrier::open(&input)
-                    .with_source_ref(branch)
-                    .extract(&passphrase)?
-            } else {
-                let carrier_bytes = read_file_bounded(&input, MAX_CARRIER_FILE_BYTES)?;
-                let carrier: Box<dyn Carrier> = if format == Some(CliFormat::Qr) {
-                    Box::new(QrCarrier::from_bytes(&carrier_bytes)?)
-                } else if detect_pdf(&carrier_bytes) {
-                    let m: PdfMethod = method.map(Into::into).unwrap_or_default();
-                    Box::new(PdfCarrier::from_bytes_with_method(
-                        &carrier_bytes,
-                        m,
-                        Limits::default(),
-                    )?)
+            if input.len() == 1 {
+                let single = &input[0];
+                let plaintext = if is_git_repo(single) {
+                    GitCarrier::open(single)
+                        .with_source_ref(branch)
+                        .extract(&passphrase)?
                 } else {
-                    if method.is_some() {
-                        bail!("--method is only supported for PDF carriers");
-                    }
-                    open_carrier(&carrier_bytes)?
+                    let carrier_bytes = read_file_bounded(single, MAX_CARRIER_FILE_BYTES)?;
+                    let carrier: Box<dyn Carrier> = if format == Some(CliFormat::Qr) {
+                        Box::new(QrCarrier::from_bytes(&carrier_bytes)?)
+                    } else if detect_pdf(&carrier_bytes) {
+                        let m: PdfMethod = method.map(Into::into).unwrap_or_default();
+                        Box::new(PdfCarrier::from_bytes_with_method(
+                            &carrier_bytes,
+                            m,
+                            Limits::default(),
+                        )?)
+                    } else {
+                        if method.is_some() {
+                            bail!("--method is only supported for PDF carriers");
+                        }
+                        open_carrier(&carrier_bytes)?
+                    };
+                    carrier.extract(&passphrase)?
                 };
-                carrier.extract(&passphrase)?
-            };
-            write_file_safe(&out, plaintext.as_slice(), force)?;
+                write_file_safe(&out, plaintext.as_slice(), force)?;
+                return Ok(());
+            }
+
+            // Batch extract: treat `--out` as an output directory
+            std::fs::create_dir_all(&out)
+                .with_context(|| format!("failed to create output directory {}", out.display()))?;
+            let pb = make_progress_bar(input.len(), false);
+            let results: Vec<(PathBuf, anyhow::Result<PathBuf>)> = input
+                .par_iter()
+                .map(|path| {
+                    let res = (|| -> anyhow::Result<PathBuf> {
+                        let plaintext = if is_git_repo(path) {
+                            GitCarrier::open(path)
+                                .with_source_ref(branch.clone())
+                                .extract(&passphrase)?
+                        } else {
+                            let bytes = read_file_bounded(path, MAX_CARRIER_FILE_BYTES)?;
+                            let carrier: Box<dyn Carrier> = if format == Some(CliFormat::Qr) {
+                                Box::new(QrCarrier::from_bytes(&bytes)?)
+                            } else if detect_pdf(&bytes) {
+                                let m: PdfMethod = method.map(Into::into).unwrap_or_default();
+                                Box::new(PdfCarrier::from_bytes_with_method(
+                                    &bytes,
+                                    m,
+                                    Limits::default(),
+                                )?)
+                            } else {
+                                open_carrier(&bytes)?
+                            };
+                            carrier.extract(&passphrase)?
+                        };
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("payload");
+                        let dest = out.join(format!("{name}.extracted"));
+                        write_file_safe(&dest, plaintext.as_slice(), force)?;
+                        Ok(dest)
+                    })();
+                    pb.inc(1);
+                    (path.clone(), res)
+                })
+                .collect();
+            pb.finish_and_clear();
+
+            let mut failures = 0usize;
+            for (path, res) in results {
+                match res {
+                    Ok(dest) => println!("{} -> {}", path.display(), dest.display()),
+                    Err(e) => {
+                        failures += 1;
+                        eprintln!("{}: error: {e}", path.display());
+                    }
+                }
+            }
+            if failures > 0 {
+                bail!("{failures} file(s) failed to extract");
+            }
             Ok(())
         }
         Command::Capacity {
@@ -140,56 +221,61 @@ fn main() -> anyhow::Result<()> {
                 None => None,
             };
 
-            let mut entries = Vec::with_capacity(files.len());
-            for path in files {
-                let result = if is_git_repo(&path) {
-                    GitCarrier::open(&path)
-                        .with_source_ref(branch.clone())
-                        .capacity()
-                        .map_err(anyhow::Error::from)
-                } else {
-                    read_file_bounded(&path, MAX_CARRIER_FILE_BYTES)
-                        .and_then(|bytes| {
-                            if format == Some(CliFormat::Qr) {
-                                QrCarrier::from_bytes(&bytes)
-                                    .map(|c| Box::new(c) as Box<dyn Carrier>)
-                                    .map_err(anyhow::Error::from)
-                            } else if detect_pdf(&bytes) {
-                                let m: PdfMethod = method.map(Into::into).unwrap_or_default();
-                                PdfCarrier::from_bytes_with_method(&bytes, m, Limits::default())
-                                    .map(|c| Box::new(c) as Box<dyn Carrier>)
-                                    .map_err(anyhow::Error::from)
-                            } else {
-                                open_carrier(&bytes).map_err(anyhow::Error::from)
-                            }
-                        })
-                        .and_then(|carrier| carrier.capacity().map_err(anyhow::Error::from))
-                };
+            let pb = make_progress_bar(files.len(), json);
+            let mut entries: Vec<CapacityEntry> = files
+                .par_iter()
+                .map(|path| {
+                    let result = if is_git_repo(path) {
+                        GitCarrier::open(path)
+                            .with_source_ref(branch.clone())
+                            .capacity()
+                            .map_err(anyhow::Error::from)
+                    } else {
+                        read_file_bounded(path, MAX_CARRIER_FILE_BYTES)
+                            .and_then(|bytes| {
+                                if format == Some(CliFormat::Qr) {
+                                    QrCarrier::from_bytes(&bytes)
+                                        .map(|c| Box::new(c) as Box<dyn Carrier>)
+                                        .map_err(anyhow::Error::from)
+                                } else if detect_pdf(&bytes) {
+                                    let m: PdfMethod = method.map(Into::into).unwrap_or_default();
+                                    PdfCarrier::from_bytes_with_method(&bytes, m, Limits::default())
+                                        .map(|c| Box::new(c) as Box<dyn Carrier>)
+                                        .map_err(anyhow::Error::from)
+                                } else {
+                                    open_carrier(&bytes).map_err(anyhow::Error::from)
+                                }
+                            })
+                            .and_then(|carrier| carrier.capacity().map_err(anyhow::Error::from))
+                    };
+                    pb.inc(1);
 
-                match result {
-                    Ok(info) => {
-                        let fits = payload_len.map(|len| info.usable_bytes >= len);
-                        entries.push(CapacityEntry {
-                            file: path,
-                            format: Some(info.format),
-                            raw_bytes: Some(info.raw_bytes),
-                            usable_bytes: Some(info.usable_bytes),
-                            fits,
+                    match result {
+                        Ok(info) => {
+                            let fits = payload_len.map(|len| info.usable_bytes >= len);
+                            CapacityEntry {
+                                file: path.clone(),
+                                format: Some(info.format),
+                                raw_bytes: Some(info.raw_bytes),
+                                usable_bytes: Some(info.usable_bytes),
+                                fits,
+                                recommended: false,
+                                error: None,
+                            }
+                        }
+                        Err(e) => CapacityEntry {
+                            file: path.clone(),
+                            format: None,
+                            raw_bytes: None,
+                            usable_bytes: None,
+                            fits: None,
                             recommended: false,
-                            error: None,
-                        });
+                            error: Some(e.to_string()),
+                        },
                     }
-                    Err(e) => entries.push(CapacityEntry {
-                        file: path,
-                        format: None,
-                        raw_bytes: None,
-                        usable_bytes: None,
-                        fits: None,
-                        recommended: false,
-                        error: Some(e.to_string()),
-                    }),
-                }
-            }
+                })
+                .collect();
+            pb.finish_and_clear();
 
             if payload_len.is_some() {
                 let best_idx = entries
@@ -239,6 +325,69 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Detect { .. } => Err(WhisperError::UnsupportedFormat.into()),
+        Command::Detect {
+            files,
+            branch,
+            format,
+            json,
+        } => {
+            let force_qr = format == Some(CliFormat::Qr);
+            let pb = make_progress_bar(files.len(), json);
+            let entries: Vec<DetectEntry> = files
+                .par_iter()
+                .map(|path| {
+                    let result = if is_git_repo(path) {
+                        detect_git_repo(path, branch.as_deref(), Limits::default())
+                            .map_err(anyhow::Error::from)
+                    } else {
+                        read_file_bounded(path, MAX_CARRIER_FILE_BYTES).and_then(|bytes| {
+                            detect_bytes(&bytes, force_qr, Limits::default())
+                                .map_err(anyhow::Error::from)
+                        })
+                    };
+                    pb.inc(1);
+                    match result {
+                        Ok(report) => DetectEntry {
+                            file: path.clone(),
+                            report: Some(report),
+                            error: None,
+                        },
+                        Err(e) => DetectEntry {
+                            file: path.clone(),
+                            report: None,
+                            error: Some(e.to_string()),
+                        },
+                    }
+                })
+                .collect();
+            pb.finish_and_clear();
+
+            if json {
+                let serialized =
+                    serde_json::to_string_pretty(&entries).context("failed to serialize JSON")?;
+                println!("{serialized}");
+            } else {
+                for entry in &entries {
+                    if let Some(err) = &entry.error {
+                        println!("{}: error: {err}", entry.file.display());
+                        continue;
+                    }
+                    if let Some(report) = &entry.report {
+                        println!("{}: {}", entry.file.display(), report.summary);
+                        for f in &report.findings {
+                            println!("  - {}: {}", f.name, f.detail);
+                        }
+                        for c in &report.caveats {
+                            println!("  note: {c}");
+                        }
+                    }
+                }
+            }
+
+            if entries.iter().any(|e| e.error.is_some()) && entries.len() == 1 {
+                bail!("failed to run detection");
+            }
+            Ok(())
+        }
     }
 }

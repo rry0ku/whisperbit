@@ -420,6 +420,121 @@ impl PdfCarrier {
         self.method
     }
 
+    /// Inspect structural indicators across all three PDF methods for heuristic detection.
+    pub(crate) fn detection_signals(&self) -> (usize, usize, usize) {
+        // 1. /Info /Keywords hex string length
+        let keywords_hex_len = match self.doc.trailer.get(b"Info") {
+            Ok(Object::Reference(id)) => self.doc.get_dictionary(*id).ok(),
+            Ok(Object::Dictionary(d)) => Some(d),
+            _ => None,
+        }
+        .and_then(|d| d.get(b"Keywords").ok())
+        .and_then(|o| match o {
+            Object::String(b, _)
+                if b.len() >= 106
+                    && b.len().is_multiple_of(2)
+                    && b.iter().all(|&c| hex_nibble(c).is_some()) =>
+            {
+                Some(b.len())
+            }
+            _ => None,
+        })
+        .unwrap_or(0);
+
+        // 2. Page 1 `3 Tr` invisible text hex length
+        let invisible_hex_len = self
+            .doc
+            .get_pages()
+            .values()
+            .next()
+            .and_then(|&p1| self.doc.get_and_decode_page_content(p1).ok())
+            .map(|content| {
+                let mut in_text = false;
+                let mut mode: i64 = 0;
+                let mut buf = Vec::new();
+                for op in &content.operations {
+                    match op.operator.as_str() {
+                        "BT" => {
+                            in_text = true;
+                            mode = 0;
+                        }
+                        "ET" => {
+                            in_text = false;
+                            mode = 0;
+                        }
+                        "Tr" if in_text => {
+                            if let Some(Object::Integer(m)) = op.operands.first() {
+                                mode = *m;
+                            }
+                        }
+                        "Tj" if in_text && mode == 3 => {
+                            if let Some(Object::String(b, _)) = op.operands.first() {
+                                buf.extend_from_slice(b);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if buf.len() >= 106
+                    && buf.len().is_multiple_of(2)
+                    && buf.iter().all(|&c| hex_nibble(c).is_some())
+                {
+                    buf.len()
+                } else {
+                    0
+                }
+            })
+            .unwrap_or(0);
+
+        // 3. TJ `±1` adjustments after space-terminated literal strings
+        let mut tj_pm1_count = 0usize;
+        for &page_id in self.doc.get_pages().values() {
+            let safe_fonts = safe_single_byte_fonts(&self.doc, page_id);
+            if safe_fonts.is_empty() {
+                continue;
+            }
+            let Ok(content) = self.doc.get_and_decode_page_content(page_id) else {
+                continue;
+            };
+            let mut in_text = false;
+            let mut safe = false;
+            for op in &content.operations {
+                match op.operator.as_str() {
+                    "BT" => in_text = true,
+                    "ET" => {
+                        in_text = false;
+                        safe = false;
+                    }
+                    "Tf" if in_text => {
+                        safe = op
+                            .operands
+                            .first()
+                            .and_then(|o| o.as_name().ok())
+                            .is_some_and(|n| safe_fonts.contains(n));
+                    }
+                    "TJ" if in_text && safe => {
+                        if let Some(Object::Array(items)) = op.operands.first() {
+                            for pair in items.windows(2) {
+                                if let [
+                                    Object::String(b, StringFormat::Literal),
+                                    Object::Integer(adj),
+                                ] = pair
+                                    && b.ends_with(b" ")
+                                    && matches!(*adj, -1 | 1)
+                                {
+                                    tj_pm1_count = tj_pm1_count.saturating_add(1);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        (keywords_hex_len, invisible_hex_len, tj_pm1_count)
+    }
+
     fn fresh_doc(&self) -> Result<Document, WhisperError> {
         Document::load_mem(&self.bytes)
             .map_err(|e| WhisperError::InvalidInput(format!("invalid PDF document: {e}")))
