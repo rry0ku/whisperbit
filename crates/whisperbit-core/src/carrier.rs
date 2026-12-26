@@ -8,12 +8,19 @@ use crate::error::WhisperError;
 ///
 /// Formats are added honestly as each phase is implemented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 #[non_exhaustive]
-pub enum Format {}
+pub enum Format {
+    Png,
+    Bmp,
+}
 
 impl std::fmt::Display for Format {
-    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {}
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Format::Png => f.write_str("png"),
+            Format::Bmp => f.write_str("bmp"),
+        }
     }
 }
 
@@ -35,6 +42,15 @@ impl CapacityInfo {
     }
 }
 
+/// Output produced by [`Carrier::embed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbedOutput {
+    /// Serialized carrier bytes containing the hidden encrypted payload.
+    pub bytes: Vec<u8>,
+    /// Non-fatal warnings (for example, metadata chunks lost during re-encoding).
+    pub warnings: Vec<String>,
+}
+
 /// Common interface implemented by every steganographic carrier format.
 pub trait Carrier {
     /// Format identifier for this carrier.
@@ -44,7 +60,7 @@ pub trait Carrier {
     fn capacity(&self) -> Result<CapacityInfo, WhisperError>;
 
     /// Embed an encrypted payload into this carrier and return the modified output bytes.
-    fn embed(&self, payload: &[u8], passphrase: &Passphrase) -> Result<Vec<u8>, WhisperError>;
+    fn embed(&self, payload: &[u8], passphrase: &Passphrase) -> Result<EmbedOutput, WhisperError>;
 
     /// Attempt to extract and decrypt a hidden payload from this carrier.
     fn extract(&self, passphrase: &Passphrase) -> Result<Zeroizing<Vec<u8>>, WhisperError>;

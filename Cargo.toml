@@ -4,6 +4,7 @@ members = [
     "crates/whisperbit-core",
     "crates/whisperbit-cli",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
 edition = "2024"
@@ -23,6 +24,7 @@ panic = "deny"
 aes-gcm = "0.11"
 argon2 = "0.6"
 hkdf = "0.13"
+image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 sha2 = "0.11"
 rand = "0.10"
 rand_chacha = "0.10"

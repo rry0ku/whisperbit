@@ -226,6 +226,18 @@ pub fn seal(
     max_payload_bytes: usize,
     kdf: &KdfParams,
 ) -> Result<SealedEnvelope, WhisperError> {
+    let (env, _keys) = seal_with_keys(passphrase, payload, max_payload_bytes, kdf)?;
+    Ok(env)
+}
+
+/// Encrypt `payload` and also return the derived keys so scattered carriers can
+/// seed their permutation RNG without running Argon2id twice.
+pub fn seal_with_keys(
+    passphrase: &Passphrase,
+    payload: &[u8],
+    max_payload_bytes: usize,
+    kdf: &KdfParams,
+) -> Result<(SealedEnvelope, DerivedKeys), WhisperError> {
     if payload.len() > max_payload_bytes {
         return Err(WhisperError::PayloadTooLarge {
             payload_len: payload.len(),
@@ -275,11 +287,14 @@ pub fn seal(
         )
         .map_err(|_| WhisperError::CryptoFailure)?;
 
-    Ok(SealedEnvelope {
-        salt,
-        encrypted_header,
-        encrypted_payload,
-    })
+    Ok((
+        SealedEnvelope {
+            salt,
+            encrypted_header,
+            encrypted_payload,
+        },
+        keys,
+    ))
 }
 
 /// Phase 1 of two-phase decryption: decrypt and validate the fixed-size header.
