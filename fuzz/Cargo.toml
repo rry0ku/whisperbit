@@ -45,3 +45,10 @@ path = "fuzz_targets/fuzz_pdf.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_qr"
+path = "fuzz_targets/fuzz_qr.rs"
+test = false
+doc = false
+bench = false

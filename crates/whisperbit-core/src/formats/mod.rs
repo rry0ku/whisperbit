@@ -3,5 +3,7 @@ pub mod git;
 pub mod image;
 pub mod pcm;
 pub mod pdf;
+pub mod qr;
+pub mod qr_tables;
 pub mod wav;
 pub mod zwtext;

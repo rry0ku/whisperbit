@@ -10,10 +10,10 @@ use clap::Parser;
 use serde::Serialize;
 use whisperbit_core::{
     Carrier, DEFAULT_MAX_PAYLOAD_BYTES, Format, GitCarrier, Limits, PdfCarrier, PdfMethod,
-    WhisperError, detect_pdf, is_git_repo, open_carrier,
+    QrCarrier, WhisperError, detect_pdf, is_git_repo, open_carrier,
 };
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, CliFormat, Command};
 use crate::io::{prompt_passphrase, read_file_bounded, write_file_safe};
 
 const MAX_CARRIER_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -40,6 +40,7 @@ fn main() -> anyhow::Result<()> {
             out,
             branch,
             method,
+            format,
             force,
         } => {
             let payload_bytes = read_file_bounded(&payload, MAX_PAYLOAD_FILE_BYTES)?;
@@ -62,7 +63,9 @@ fn main() -> anyhow::Result<()> {
             }
 
             let carrier_bytes = read_file_bounded(&input, MAX_CARRIER_FILE_BYTES)?;
-            let carrier: Box<dyn Carrier> = if detect_pdf(&carrier_bytes) {
+            let carrier: Box<dyn Carrier> = if format == Some(CliFormat::Qr) {
+                Box::new(QrCarrier::from_bytes(&carrier_bytes)?)
+            } else if detect_pdf(&carrier_bytes) {
                 let m: PdfMethod = method.map(Into::into).unwrap_or_default();
                 Box::new(PdfCarrier::from_bytes_with_method(
                     &carrier_bytes,
@@ -88,6 +91,7 @@ fn main() -> anyhow::Result<()> {
             out,
             branch,
             method,
+            format,
             force,
         } => {
             let passphrase = prompt_passphrase(false)?;
@@ -97,7 +101,9 @@ fn main() -> anyhow::Result<()> {
                     .extract(&passphrase)?
             } else {
                 let carrier_bytes = read_file_bounded(&input, MAX_CARRIER_FILE_BYTES)?;
-                let carrier: Box<dyn Carrier> = if detect_pdf(&carrier_bytes) {
+                let carrier: Box<dyn Carrier> = if format == Some(CliFormat::Qr) {
+                    Box::new(QrCarrier::from_bytes(&carrier_bytes)?)
+                } else if detect_pdf(&carrier_bytes) {
                     let m: PdfMethod = method.map(Into::into).unwrap_or_default();
                     Box::new(PdfCarrier::from_bytes_with_method(
                         &carrier_bytes,
@@ -120,6 +126,7 @@ fn main() -> anyhow::Result<()> {
             payload,
             branch,
             method,
+            format,
             json,
         } => {
             let payload_len: Option<usize> = match payload {
@@ -143,7 +150,11 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     read_file_bounded(&path, MAX_CARRIER_FILE_BYTES)
                         .and_then(|bytes| {
-                            if detect_pdf(&bytes) {
+                            if format == Some(CliFormat::Qr) {
+                                QrCarrier::from_bytes(&bytes)
+                                    .map(|c| Box::new(c) as Box<dyn Carrier>)
+                                    .map_err(anyhow::Error::from)
+                            } else if detect_pdf(&bytes) {
                                 let m: PdfMethod = method.map(Into::into).unwrap_or_default();
                                 PdfCarrier::from_bytes_with_method(&bytes, m, Limits::default())
                                     .map(|c| Box::new(c) as Box<dyn Carrier>)

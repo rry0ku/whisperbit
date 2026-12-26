@@ -25,6 +25,7 @@ pub use formats::flac::{FlacCarrier, detect_flac};
 pub use formats::git::{GitCarrier, MIN_GIT_COMMITS, is_git_repo};
 pub use formats::image::{ImageCarrier, detect_image_format};
 pub use formats::pdf::{PdfCarrier, PdfMethod, detect_pdf};
+pub use formats::qr::QrCarrier;
 pub use formats::wav::{WavCarrier, detect_wav};
 pub use formats::zwtext::{ZeroWidthTextCarrier, detect_zwtext};
 pub use limits::Limits;

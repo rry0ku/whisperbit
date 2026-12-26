@@ -3,8 +3,8 @@
 use std::process::Command;
 
 use whisperbit_core::{
-    Carrier, FlacCarrier, ImageCarrier, Limits, Passphrase, PdfCarrier, PdfMethod, WavCarrier,
-    ZeroWidthTextCarrier,
+    Carrier, FlacCarrier, ImageCarrier, Limits, Passphrase, PdfCarrier, PdfMethod, QrCarrier,
+    WavCarrier, ZeroWidthTextCarrier,
 };
 
 const FIXTURE_PNG: &[u8] = include_bytes!("fixtures/stego_v1.png");
@@ -12,6 +12,7 @@ const FIXTURE_WAV: &[u8] = include_bytes!("fixtures/stego_v1.wav");
 const FIXTURE_FLAC: &[u8] = include_bytes!("fixtures/stego_v1.flac");
 const FIXTURE_TXT: &[u8] = include_bytes!("fixtures/stego_v1.txt");
 const FIXTURE_PDF: &[u8] = include_bytes!("fixtures/stego_v1.pdf");
+const FIXTURE_QR: &[u8] = include_bytes!("fixtures/stego_v1_qr.png");
 const FIXTURE_PASSPHRASE: &str = "whisperbit-fixture-pass";
 const FIXTURE_PAYLOAD: &[u8] = b"whisperbit v1 golden fixture payload";
 
@@ -72,5 +73,17 @@ fn extract_committed_stego_v1_pdf_fixture_and_verify_with_pdftoppm() {
             .expect("PDF fixture must parse");
     let pass = Passphrase::new(FIXTURE_PASSPHRASE.to_owned());
     let recovered = carrier.extract(&pass).expect("PDF fixture must extract");
+    assert_eq!(recovered.as_slice(), FIXTURE_PAYLOAD);
+}
+
+#[test]
+fn extract_committed_stego_v1_qr_fixture() {
+    let carrier = QrCarrier::from_bytes(FIXTURE_QR).expect("QR fixture must parse");
+    assert_eq!(
+        carrier.public_content(),
+        "https://example.com/whisperbit-fixture"
+    );
+    let pass = Passphrase::new(FIXTURE_PASSPHRASE.to_owned());
+    let recovered = carrier.extract(&pass).expect("QR fixture must extract");
     assert_eq!(recovered.as_slice(), FIXTURE_PAYLOAD);
 }

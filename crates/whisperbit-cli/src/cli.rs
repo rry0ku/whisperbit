@@ -3,6 +3,13 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use whisperbit_core::PdfMethod;
 
+/// Optional explicit carrier format override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliFormat {
+    Auto,
+    Qr,
+}
+
 /// Selectable embedding/extraction method for PDF carriers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliPdfMethod {
@@ -48,6 +55,9 @@ pub enum Command {
         /// Embedding method for PDF carriers (defaults to metadata).
         #[arg(long, value_enum)]
         method: Option<CliPdfMethod>,
+        /// Override auto-detected format (use `qr` for QR code RS steganography).
+        #[arg(long, value_enum)]
+        format: Option<CliFormat>,
         /// Allow overwriting an existing output file (never overwrites Git branches).
         #[arg(long)]
         force: bool,
@@ -66,6 +76,9 @@ pub enum Command {
         /// Extraction method for PDF carriers (defaults to metadata).
         #[arg(long, value_enum)]
         method: Option<CliPdfMethod>,
+        /// Override auto-detected format (use `qr` for QR code RS steganography).
+        #[arg(long, value_enum)]
+        format: Option<CliFormat>,
         /// Allow overwriting an existing output file.
         #[arg(long)]
         force: bool,
@@ -84,6 +97,9 @@ pub enum Command {
         /// Method to inspect for PDF carriers (defaults to metadata).
         #[arg(long, value_enum)]
         method: Option<CliPdfMethod>,
+        /// Override auto-detected format (use `qr` for QR code RS steganography).
+        #[arg(long, value_enum)]
+        format: Option<CliFormat>,
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
