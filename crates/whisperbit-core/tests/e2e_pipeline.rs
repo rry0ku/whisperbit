@@ -170,6 +170,81 @@ fn e2e_wav_and_flac() {
 }
 
 #[test]
+fn e2e_webp() {
+    let vp8 = [0x00, 0x00, 0x00, 0x9D, 0x01, 0x2A, 16, 0, 12, 0];
+    let mut cover = Vec::new();
+    cover.extend_from_slice(b"RIFF");
+    cover.extend_from_slice(&((4 + 8 + vp8.len()) as u32).to_le_bytes());
+    cover.extend_from_slice(b"WEBP");
+    cover.extend_from_slice(b"VP8 ");
+    cover.extend_from_slice(&(vp8.len() as u32).to_le_bytes());
+    cover.extend_from_slice(&vp8);
+
+    let kdf = test_kdf();
+    let pass = Passphrase::new("e2e-webp".to_owned());
+    let payload = b"e2e webp xmp payload";
+
+    assert_eq!(
+        detect_bytes(&cover, false, Limits::default())
+            .unwrap()
+            .likelihood,
+        Likelihood::Low
+    );
+
+    let stego =
+        whisperbit_core::WebpCarrier::from_bytes_with_config(&cover, kdf, Limits::default())
+            .unwrap()
+            .embed(payload, &pass)
+            .unwrap();
+    assert_eq!(
+        detect_bytes(&stego.bytes, false, Limits::default())
+            .unwrap()
+            .likelihood,
+        Likelihood::Elevated
+    );
+
+    let recovered =
+        whisperbit_core::WebpCarrier::from_bytes_with_config(&stego.bytes, kdf, Limits::default())
+            .unwrap()
+            .extract(&pass)
+            .unwrap();
+    assert_eq!(recovered.as_slice(), payload);
+}
+
+#[test]
+fn e2e_mp3() {
+    let cover = vec![0xFF, 0xFB, 0x90, 0x64, 0x11, 0x22, 0x33, 0x44];
+    let kdf = test_kdf();
+    let pass = Passphrase::new("e2e-mp3".to_owned());
+    let payload = b"e2e mp3 id3v2 priv payload";
+
+    assert_eq!(
+        detect_bytes(&cover, false, Limits::default())
+            .unwrap()
+            .likelihood,
+        Likelihood::Low
+    );
+
+    let stego = whisperbit_core::Mp3Carrier::from_bytes_with_config(&cover, kdf, Limits::default())
+        .unwrap()
+        .embed(payload, &pass)
+        .unwrap();
+    assert_eq!(
+        detect_bytes(&stego.bytes, false, Limits::default())
+            .unwrap()
+            .likelihood,
+        Likelihood::Elevated
+    );
+
+    let recovered =
+        whisperbit_core::Mp3Carrier::from_bytes_with_config(&stego.bytes, kdf, Limits::default())
+            .unwrap()
+            .extract(&pass)
+            .unwrap();
+    assert_eq!(recovered.as_slice(), payload);
+}
+
+#[test]
 fn e2e_jpeg() {
     let mut cover = vec![
         0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x07, b'J', b'F', b'I', b'F', 0x00,

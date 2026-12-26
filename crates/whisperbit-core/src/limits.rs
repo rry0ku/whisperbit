@@ -23,6 +23,18 @@ pub const DEFAULT_MAX_JPEG_BYTES: usize = 64 * 1024 * 1024;
 /// Default maximum raw envelope capacity stored across JPEG `COM` segments (1 MiB).
 pub const DEFAULT_MAX_JPEG_COMMENT_BYTES: usize = 1024 * 1024;
 
+/// Default maximum WebP carrier size in bytes (64 MiB).
+pub const DEFAULT_MAX_WEBP_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default maximum raw envelope capacity stored in a WebP `XMP ` chunk (1 MiB).
+pub const DEFAULT_MAX_WEBP_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Default maximum MP3 carrier size in bytes (64 MiB).
+pub const DEFAULT_MAX_MP3_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default maximum raw envelope capacity stored in an MP3 ID3v2 `PRIV` frame (1 MiB).
+pub const DEFAULT_MAX_MP3_PRIV_BYTES: usize = 1024 * 1024;
+
 /// Default maximum plain-text carrier size (64 MiB).
 pub const DEFAULT_MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -65,6 +77,14 @@ pub struct Limits {
     pub max_jpeg_bytes: usize,
     /// Maximum raw envelope capacity stored across JPEG `COM` segments.
     pub max_jpeg_comment_bytes: usize,
+    /// Maximum allowed WebP carrier size in bytes.
+    pub max_webp_bytes: usize,
+    /// Maximum raw envelope capacity stored in a WebP `XMP ` chunk.
+    pub max_webp_chunk_bytes: usize,
+    /// Maximum allowed MP3 carrier size in bytes.
+    pub max_mp3_bytes: usize,
+    /// Maximum raw envelope capacity stored in an MP3 ID3v2 `PRIV` frame.
+    pub max_mp3_priv_bytes: usize,
 }
 
 impl Default for Limits {
@@ -82,6 +102,10 @@ impl Default for Limits {
             max_pdf_metadata_bytes: DEFAULT_MAX_PDF_METADATA_BYTES,
             max_jpeg_bytes: DEFAULT_MAX_JPEG_BYTES,
             max_jpeg_comment_bytes: DEFAULT_MAX_JPEG_COMMENT_BYTES,
+            max_webp_bytes: DEFAULT_MAX_WEBP_BYTES,
+            max_webp_chunk_bytes: DEFAULT_MAX_WEBP_CHUNK_BYTES,
+            max_mp3_bytes: DEFAULT_MAX_MP3_BYTES,
+            max_mp3_priv_bytes: DEFAULT_MAX_MP3_PRIV_BYTES,
         }
     }
 }

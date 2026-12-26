@@ -25,9 +25,11 @@ use crate::formats::flac::{FlacCarrier, detect_flac};
 use crate::formats::git::GitCarrier;
 use crate::formats::image::{ImageCarrier, detect_image_format};
 use crate::formats::jpeg::{JpegCarrier, detect_jpeg};
+use crate::formats::mp3::{Mp3Carrier, detect_mp3};
 use crate::formats::pdf::{PdfCarrier, PdfMethod, detect_pdf};
 use crate::formats::qr::QrCarrier;
 use crate::formats::wav::{WavCarrier, detect_wav};
+use crate::formats::webp::{WebpCarrier, detect_webp};
 use crate::formats::zwtext::{ZeroWidthTextCarrier, detect_zwtext};
 use crate::limits::Limits;
 
@@ -428,6 +430,95 @@ fn detect_jpeg_report(bytes: &[u8], limits: Limits) -> Result<DetectionReport, W
     })
 }
 
+fn detect_webp_report(bytes: &[u8], limits: Limits) -> Result<DetectionReport, WhisperError> {
+    let carrier = WebpCarrier::from_bytes_with_limits(bytes, limits)?;
+    let xmp = carrier.xmp_bytes();
+    let mut findings = Vec::new();
+    let mut likelihood = Likelihood::Low;
+
+    if !xmp.is_empty() {
+        let entropy = shannon_entropy(xmp);
+        let non_text_bytes = xmp
+            .iter()
+            .filter(|&&b| !matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7E))
+            .count();
+        findings.push(DetectionFinding {
+            name: "webp_xmp_chunk".to_owned(),
+            score: entropy,
+            detail: format!(
+                "{} bytes in XMP chunk, entropy={entropy:.2} bits/byte, {non_text_bytes} non-ASCII byte(s)",
+                xmp.len()
+            ),
+        });
+        if xmp.len() >= ENVELOPE_OVERHEAD && (entropy >= 5.2 || non_text_bytes >= 8) {
+            likelihood = Likelihood::Elevated;
+        } else if non_text_bytes > 0 {
+            likelihood = Likelihood::Moderate;
+        }
+    }
+
+    let caveats = vec![
+        "heuristic only: photo editors normally store XML text in WebP XMP chunks, not high-entropy binary data".to_owned(),
+    ];
+    let summary = format!(
+        "webp heuristic likelihood: {likelihood} ({} XMP bytes analyzed)",
+        xmp.len()
+    );
+    Ok(DetectionReport {
+        format: Format::Webp,
+        likelihood,
+        summary,
+        findings,
+        caveats,
+    })
+}
+
+fn detect_mp3_report(bytes: &[u8], limits: Limits) -> Result<DetectionReport, WhisperError> {
+    let carrier = Mp3Carrier::from_bytes_with_limits(bytes, limits)?;
+    let payloads = carrier.priv_payloads();
+    let mut findings = Vec::new();
+    let mut likelihood = Likelihood::Low;
+
+    for (idx, p) in payloads.iter().enumerate() {
+        if p.is_empty() {
+            continue;
+        }
+        let entropy = shannon_entropy(p);
+        let non_text_bytes = p
+            .iter()
+            .filter(|&&b| !matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7E))
+            .count();
+        findings.push(DetectionFinding {
+            name: format!("mp3_id3_priv_{idx}"),
+            score: entropy,
+            detail: format!(
+                "{} bytes in PRIV frame, entropy={entropy:.2} bits/byte, {non_text_bytes} non-ASCII byte(s)",
+                p.len()
+            ),
+        });
+        if p.len() >= ENVELOPE_OVERHEAD && (entropy >= 5.2 || non_text_bytes >= 8) {
+            likelihood = Likelihood::Elevated;
+        } else if non_text_bytes > 0 && likelihood == Likelihood::Low {
+            likelihood = Likelihood::Moderate;
+        }
+    }
+
+    let caveats = vec![
+        "heuristic only: some media players and streaming tools store binary data in ID3v2 PRIV frames".to_owned(),
+    ];
+    let summary = format!(
+        "mp3 heuristic likelihood: {likelihood} ({} PRIV frame(s) analyzed)",
+        payloads.len()
+    );
+    Ok(DetectionReport {
+        format: Format::Mp3,
+        likelihood,
+        summary,
+        findings,
+        caveats,
+    })
+}
+
 /// Run heuristic detection on raw file bytes (auto-detects format, or forces QR when `force_qr`).
 pub fn detect_bytes(
     bytes: &[u8],
@@ -443,6 +534,9 @@ pub fn detect_bytes(
     if detect_jpeg(bytes) {
         return detect_jpeg_report(bytes, limits);
     }
+    if detect_webp(bytes) {
+        return detect_webp_report(bytes, limits);
+    }
     if detect_wav(bytes) {
         let wav = WavCarrier::from_bytes_with_limits(bytes, limits)?;
         return Ok(detect_audio(Format::Wav, wav.samples()));
@@ -450,6 +544,9 @@ pub fn detect_bytes(
     if detect_flac(bytes) {
         let flac = FlacCarrier::from_bytes_with_limits(bytes, limits)?;
         return Ok(detect_audio(Format::Flac, flac.samples()));
+    }
+    if detect_mp3(bytes) {
+        return detect_mp3_report(bytes, limits);
     }
     if detect_pdf(bytes) {
         return detect_pdf_report(bytes, limits);

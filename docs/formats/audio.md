@@ -1,4 +1,4 @@
-# Audio Formats (`wav`, `flac`)
+# Audio Formats (`wav`, `flac`, `mp3`)
 
 ## Theory & Sample Preservation
 - Embeds 1 bit per interleaved signed integer PCM sample (bit 0 only: `(s & !1) | bit`), reusing the same pinned `u32` hybrid sparse/dense `ScatterIter` as PNG/BMP.
@@ -18,3 +18,17 @@
 ### Honest False-Positive Caveats
 - Lossy-re-encoded audio (e.g. MP3/AAC decoded to WAV) and high-noise recordings were **not** benchmarked in CI here; PoV chi-square can produce false positives on already-randomized LSBs.
 - Low-fill scattered LSB inside active audio can evade global PoV chi-square.
+
+## MP3 (`.mp3`)
+
+- Stores the encrypted envelope inside an ID3v2.3 or ID3v2.4 `PRIV` frame with an empty owner identifier (leading `0x00` byte followed immediately by the envelope, with no plaintext magic string).
+- All MPEG audio frames and other ID3 metadata frames (`TIT2`, `TPE1`, `APIC`, etc.) are preserved bit-for-bit with zero audio re-encoding.
+- Raw MP3 files without an existing ID3v2 header get a fresh ID3v2.3 tag on embed.
+- ID3v2.2, global unsynchronisation (`flags & 0x80`), and extended headers (`flags & 0x40`) are rejected with a clear error.
+- Existing empty-owner `PRIV` frames are replaced on embed, and a warning is emitted when that happens.
+- Default limits: `max_mp3_bytes` is `64 MiB` and `max_mp3_priv_bytes` is `1 MiB`.
+
+### MP3 Detection & Caveats
+- `whisperbit detect` inspects `PRIV` frame payloads for byte length, Shannon entropy, and non-ASCII bytes. Any ID3 tag inspector trivially reveals binary data stored in `PRIV`.
+- Social media platforms, streaming services, and audio re-encoders strip ID3 metadata tags and re-encode audio.
+- Some media players and streaming tools legitimately store binary data inside `PRIV` frames.

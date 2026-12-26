@@ -78,6 +78,13 @@ fn render_form(frame: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(3)])
+        .split(inner);
+    let fields_area = sections[0];
+    let tip_area = sections[1];
+
     let fields = app.current_fields();
     let focused = app.focused_field();
     let mut lines: Vec<Line> = Vec::new();
@@ -94,7 +101,7 @@ fn render_form(frame: &mut Frame, app: &App, area: Rect) {
             Style::default()
         };
 
-        let y = inner
+        let y = fields_area
             .y
             .saturating_add(u16::try_from(lines.len()).unwrap_or(0));
 
@@ -170,17 +177,27 @@ fn render_form(frame: &mut Frame, app: &App, area: Rect) {
                 let masked = "*".repeat(raw_len);
                 let label = format!("{prefix}{}: ", field.label(app.tab));
                 if is_focused && app.modal.is_none() {
-                    let cx = inner
+                    let cx = fields_area
                         .x
                         .saturating_add(u16::try_from(label.len() + masked.len()).unwrap_or(0))
-                        .min(inner.right().saturating_sub(1));
-                    let cy = y.min(inner.bottom().saturating_sub(1));
+                        .min(fields_area.right().saturating_sub(1));
+                    let cy = y.min(fields_area.bottom().saturating_sub(1));
                     cursor_pos = Some((cx, cy));
                 }
-                lines.push(Line::from(vec![
-                    Span::styled(label, label_style),
-                    Span::raw(masked),
-                ]));
+                if raw_len == 0 {
+                    lines.push(Line::from(vec![
+                        Span::styled(label, label_style),
+                        Span::styled(
+                            field.placeholder(app.tab),
+                            Style::default().add_modifier(Modifier::DIM),
+                        ),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::styled(label, label_style),
+                        Span::raw(masked),
+                    ]));
+                }
             }
             text_field => {
                 let value = app.field_text(text_field);
@@ -194,26 +211,51 @@ fn render_form(frame: &mut Frame, app: &App, area: Rect) {
                 };
                 let label = format!("{prefix}{}: ", text_field.label(app.tab));
                 if is_focused && app.modal.is_none() {
-                    let cx = inner
+                    let cx = fields_area
                         .x
                         .saturating_add(
                             u16::try_from(label.len() + value.chars().count()).unwrap_or(0),
                         )
-                        .min(inner.right().saturating_sub(1));
-                    let cy = y.min(inner.bottom().saturating_sub(1));
+                        .min(fields_area.right().saturating_sub(1));
+                    let cy = y.min(fields_area.bottom().saturating_sub(1));
                     cursor_pos = Some((cx, cy));
                 }
-                lines.push(Line::from(vec![
-                    Span::styled(label, label_style),
-                    Span::raw(value.to_owned()),
-                    Span::styled(hint, Style::default().add_modifier(Modifier::DIM)),
-                ]));
+                if value.is_empty() {
+                    lines.push(Line::from(vec![
+                        Span::styled(label, label_style),
+                        Span::styled(
+                            text_field.placeholder(app.tab),
+                            Style::default().add_modifier(Modifier::DIM),
+                        ),
+                        Span::styled(hint, Style::default().add_modifier(Modifier::DIM)),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::styled(label, label_style),
+                        Span::raw(value.to_owned()),
+                        Span::styled(hint, Style::default().add_modifier(Modifier::DIM)),
+                    ]));
+                }
             }
         }
     }
 
     let para = Paragraph::new(lines).wrap(Wrap { trim: false });
-    frame.render_widget(para, inner);
+    frame.render_widget(para, fields_area);
+
+    let tip_text = focused.hint(app.tab);
+    let tip = Paragraph::new(Line::from(vec![
+        Span::styled(
+            "Tip: ",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(tip_text),
+    ]))
+    .block(Block::default().borders(Borders::TOP))
+    .wrap(Wrap { trim: false });
+    frame.render_widget(tip, tip_area);
 
     if let Some((cx, cy)) = cursor_pos {
         frame.set_cursor_position((cx, cy));
@@ -533,5 +575,24 @@ mod tests {
             assert!(picker_txt.contains("Browse:"));
             assert!(picker_txt.contains("Filter:"));
         }
+    }
+
+    #[test]
+    fn extract_tab_renders_placeholders_and_contextual_tips() {
+        let backend = TestBackend::new(110, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = App::new();
+        app.switch_tab(Tab::Extract);
+
+        terminal.draw(|f| render(f, &app)).unwrap();
+        let carrier_txt = buffer_text(&terminal);
+        assert!(carrier_txt.contains("recovered.txt"));
+        assert!(carrier_txt.contains("Tip:"));
+        assert!(carrier_txt.contains("stego file"));
+
+        app.focus_idx = 1; // Output field
+        terminal.draw(|f| render(f, &app)).unwrap();
+        let out_txt = buffer_text(&terminal);
+        assert!(out_txt.contains("recovered secret"));
     }
 }

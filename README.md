@@ -29,7 +29,9 @@ Hide a password-protected file inside an image, audio clip, text file, PDF, QR c
 | --- | --- | --- | --- |
 | PNG and BMP images | Flips the least significant bit of pixel color values in a key-seeded order | Preserves grayscale and 16-bit PNGs, skips the alpha channel, and warns if PNG ancillary chunks are dropped | [image.md](docs/formats/image.md) |
 | JPEG (`.jpg`, `.jpeg`) | Stores encrypted envelope inside ISO/IEC 10918-1 `COM` (`0xFF 0xFE`) segments | Zero re-compression and scan data stays byte-identical; stripped by social media and re-encoders, and easy to inspect | [image.md](docs/formats/image.md) |
+| WebP (`.webp`) | Stores encrypted envelope inside a RIFF `XMP ` chunk | Zero re-compression on lossy `VP8 `, lossless `VP8L`, and `VP8X`; stripped by social media and re-encoders, and easy to inspect | [image.md](docs/formats/image.md) |
 | WAV and FLAC audio | Flips the least significant bit of integer PCM samples in a key-seeded order | Changes only bit 0 of each sample; warns on long runs of digital silence | [audio.md](docs/formats/audio.md) |
+| MP3 audio (`.mp3`) | Stores encrypted envelope inside an ID3v2.3 or ID3v2.4 `PRIV` frame | Zero audio re-encoding and existing tags stay intact; stripped by re-encoders and tag strippers, and easy to inspect | [audio.md](docs/formats/audio.md) |
 | Plain text (`.txt`) | Inserts invisible Unicode characters (`U+200B`, `U+200C`, `U+200D`) between visible characters | Leaves ZWJ emoji intact outside embeddable gaps; easy for automated checks to spot, and chat apps may strip them | [zero-width-text.md](docs/formats/zero-width-text.md) |
 | Git repository | Encodes 5 bits per commit inside author timestamp seconds on a new branch | Leaves existing branches and `HEAD` untouched; requires at least 85 commits; local demo only | [git.md](docs/formats/git.md) |
 | PDF documents | Selectable with `--method`: `metadata`, `invisible-text`, or `word-spacing` | `word-spacing` skips CID/Type0 fonts and hex strings; encrypted PDFs are rejected | [pdf.md](docs/formats/pdf.md) |
@@ -215,8 +217,10 @@ Embed into images, audio, or plain text:
 ```sh
 whisperbit embed --in cover.png --payload secret.bin --out stego.png
 whisperbit embed --in cover.jpg --payload secret.bin --out stego.jpg
+whisperbit embed --in cover.webp --payload secret.bin --out stego.webp
 whisperbit embed --in cover.wav --payload secret.bin --out stego.wav
 whisperbit embed --in cover.flac --payload secret.bin --out stego.flac
+whisperbit embed --in cover.mp3 --payload secret.bin --out stego.mp3
 whisperbit embed --in article.txt --payload secret.bin --out stego.txt
 ```
 

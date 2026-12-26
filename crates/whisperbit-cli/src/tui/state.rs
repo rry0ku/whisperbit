@@ -92,6 +92,82 @@ impl FieldId {
     pub fn is_path_field(self) -> bool {
         matches!(self, FieldId::Carrier | FieldId::Payload | FieldId::Output)
     }
+
+    pub fn placeholder(self, tab: Tab) -> &'static str {
+        match (tab, self) {
+            (Tab::Embed, FieldId::Carrier) => "e.g. photo.png, photo.jpg, song.wav, or repo/",
+            (Tab::Embed, FieldId::Payload) => "e.g. secret.txt",
+            (Tab::Embed, FieldId::Output) => "e.g. stego.png (new file) or new-branch",
+            (Tab::Extract, FieldId::Carrier) => "e.g. stego.png (file with hidden data)",
+            (Tab::Extract, FieldId::Output) => "e.g. recovered.txt (where to save secret)",
+            (Tab::Capacity, FieldId::Carrier) => "e.g. photo.png, song.wav",
+            (Tab::Capacity, FieldId::Payload) => "e.g. secret.txt (optional fit check)",
+            (Tab::Detect, FieldId::Carrier) => "e.g. suspect.png, suspect.pdf",
+            (_, FieldId::Branch) => "Git only (default: HEAD)",
+            (_, FieldId::Passphrase) => "enter passphrase (hidden)",
+            (_, FieldId::ConfirmPassphrase) => "re-type passphrase",
+            _ => "",
+        }
+    }
+
+    pub fn hint(self, tab: Tab) -> &'static str {
+        match (tab, self) {
+            (Tab::Embed, FieldId::Carrier) => {
+                "Pick the normal file (PNG, BMP, JPG, WEBP, WAV, FLAC, MP3, TXT, PDF, QR) or Git repo that will hold your secret."
+            }
+            (Tab::Embed, FieldId::Payload) => {
+                "Pick the secret file you want to hide (for a text message, save it in a .txt file first)."
+            }
+            (Tab::Embed, FieldId::Output) => {
+                "Path for the new output file containing your hidden data (or a new branch name for Git)."
+            }
+            (Tab::Extract, FieldId::Carrier) => {
+                "Pick the stego file that already contains hidden data (auto-filled after Embed)."
+            }
+            (Tab::Extract, FieldId::Output) => {
+                "New file path where your recovered secret should be saved, e.g. recovered.txt."
+            }
+            (Tab::Capacity, FieldId::Carrier) => {
+                "One or more cover files or Git repos (separate multiple paths with commas)."
+            }
+            (Tab::Capacity, FieldId::Payload) => {
+                "Optional secret file to check whether each cover file is large enough."
+            }
+            (Tab::Detect, FieldId::Carrier) => {
+                "One or more files or Git repos to check for heuristic signs of hidden data."
+            }
+            (_, FieldId::Branch) => "Leave blank unless using a Git repo (defaults to HEAD).",
+            (_, FieldId::Format) => {
+                "Keep 'auto' for normal files. Switch to 'qr' only for QR code images."
+            }
+            (_, FieldId::PdfMethod) => {
+                "Used only for PDFs: metadata, invisible-text, or word-spacing."
+            }
+            (_, FieldId::Overwrite) => {
+                "Allow replacing an existing output file (never overwrites Git branches)."
+            }
+            (Tab::Embed, FieldId::Passphrase) => {
+                "Secret passphrase used to encrypt the payload. Masked and wiped from memory after submit."
+            }
+            (Tab::Embed, FieldId::ConfirmPassphrase) => {
+                "Type the same passphrase again to avoid typos."
+            }
+            (Tab::Extract, FieldId::Passphrase) => "Enter the same passphrase used when embedding.",
+            (Tab::Embed, FieldId::RunButton) => {
+                "Press Enter or Ctrl+R to encrypt and hide the payload."
+            }
+            (Tab::Extract, FieldId::RunButton) => {
+                "Press Enter or Ctrl+R to decrypt and save the hidden payload to Output file."
+            }
+            (Tab::Capacity, FieldId::RunButton) => {
+                "Press Enter or Ctrl+R to measure available hidden storage."
+            }
+            (Tab::Detect, FieldId::RunButton) => {
+                "Press Enter or Ctrl+R to run heuristic detection checks."
+            }
+            _ => "",
+        }
+    }
 }
 
 pub fn fields_for_tab(tab: Tab) -> &'static [FieldId] {
