@@ -1,0 +1,23 @@
+[package]
+name = "whisperbit-cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "whisperbit"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+rpassword.workspace = true
+whisperbit-core.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
