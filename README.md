@@ -27,7 +27,7 @@ Hide a password-protected file inside an image, audio clip, text file, PDF, QR c
 
 | File type | Method | Practical notes | Docs |
 | --- | --- | --- | --- |
-| PNG and BMP images | Flips the least significant bit of pixel color values in a key-seeded order | Preserves grayscale and 16-bit PNGs, skips the alpha channel, and warns if PNG ancillary chunks are dropped | [image.md](docs/formats/image.md) |
+| PNG and BMP images | Scattered `±1` LSB matching, or `--adaptive` for S-UNIWARD + rate-`1/2` STC | Defeats PoV chi-square and RS analysis; keeps grayscale and 16-bit PNGs intact, skips alpha, warns above 5% fill | [image.md](docs/formats/image.md) |
 | JPEG (`.jpg`, `.jpeg`) | Stores encrypted envelope inside ISO/IEC 10918-1 `COM` (`0xFF 0xFE`) segments | Zero re-compression and scan data stays byte-identical; stripped by social media and re-encoders, and easy to inspect | [image.md](docs/formats/image.md) |
 | WebP (`.webp`) | Stores encrypted envelope inside a RIFF `XMP ` chunk | Zero re-compression on lossy `VP8 `, lossless `VP8L`, and `VP8X`; stripped by social media and re-encoders, and easy to inspect | [image.md](docs/formats/image.md) |
 | WAV and FLAC audio | Flips the least significant bit of integer PCM samples in a key-seeded order | Changes only bit 0 of each sample; warns on long runs of digital silence | [audio.md](docs/formats/audio.md) |
@@ -163,6 +163,7 @@ whisperbit embed --in <PATH> --payload <FILE> --out <PATH_OR_BRANCH> [OPTIONS]
 | `--branch <REF>` | Source Git branch to duplicate commits from (default: `HEAD`) |
 | `--method <METHOD>` | PDF method: `metadata`, `invisible-text`, or `word-spacing` (default: `metadata`) |
 | `--format <FORMAT>` | Set to `qr` to embed inside a QR code's error-correction space |
+| `--adaptive` | Use content-adaptive S-UNIWARD + STC embedding (PNG/BMP only, half capacity) |
 | `--force` | Allow overwriting an existing output file (never overwrites Git branches) |
 
 ### `whisperbit extract`

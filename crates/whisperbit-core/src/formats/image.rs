@@ -3,8 +3,13 @@ use std::io::Cursor;
 use image::codecs::bmp::{BmpDecoder, BmpEncoder};
 use image::codecs::png::{PngDecoder, PngEncoder};
 use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, Limits as ImageLimits};
+use rand::TryRng as _;
+use rand::rngs::SysRng;
+use rand_chacha::ChaCha20Rng;
+use rand_chacha::rand_core::{Rng as _, SeedableRng};
 use zeroize::Zeroizing;
 
+use crate::adaptive::suniward_costs;
 use crate::carrier::{CapacityInfo, Carrier, EmbedOutput, Format};
 use crate::crypto::{
     ENCRYPTED_HEADER_LEN, ENVELOPE_OVERHEAD, KdfParams, Passphrase, SALT_LEN, TAG_LEN,
@@ -12,7 +17,11 @@ use crate::crypto::{
 };
 use crate::error::WhisperError;
 use crate::limits::Limits;
-use crate::lsb::{SALT_BITS, ScatterIter, bits_to_bytes, bytes_to_bits};
+use crate::lsb::{
+    SALT_BITS, ScatterIter, bits_to_bytes, bytes_to_bits, fill_ratio_warning, lsb_match_u8,
+    lsb_match_u16,
+};
+use crate::stc::{STC_W, stc_embed, stc_extract};
 
 /// Maximum permitted image width in pixels.
 pub const MAX_IMAGE_WIDTH: u32 = 16_384;
@@ -296,7 +305,7 @@ impl PixelStorage {
         }
     }
 
-    fn write_lsb(&mut self, slot: usize, bit: u8) -> Result<(), WhisperError> {
+    fn write_lsb(&mut self, slot: usize, bit: u8, coin: bool) -> Result<(), WhisperError> {
         let bit_u8 = bit & 1;
         match self {
             Self::U8 {
@@ -311,7 +320,7 @@ impl PixelStorage {
                 let val = samples.get_mut(idx).ok_or_else(|| {
                     WhisperError::InvalidInput("LSB slot out of bounds".to_owned())
                 })?;
-                *val = (*val & !1) | bit_u8;
+                *val = lsb_match_u8(*val, bit_u8, coin);
                 Ok(())
             }
             Self::U16 {
@@ -326,10 +335,73 @@ impl PixelStorage {
                 let val = samples.get_mut(idx).ok_or_else(|| {
                     WhisperError::InvalidInput("LSB slot out of bounds".to_owned())
                 })?;
-                *val = (*val & !1) | u16::from(bit_u8);
+                *val = lsb_match_u16(*val, bit_u8, coin);
                 Ok(())
             }
         }
+    }
+
+    fn slot_value_and_max(&self, slot: usize) -> Option<(f64, f64)> {
+        match self {
+            Self::U8 {
+                samples,
+                total_channels,
+                embed_channels,
+            } => {
+                let idx = Self::slot_to_sample_index(slot, *total_channels, *embed_channels)?;
+                Some((f64::from(*samples.get(idx)?), f64::from(u8::MAX)))
+            }
+            Self::U16 {
+                samples,
+                total_channels,
+                embed_channels,
+            } => {
+                let idx = Self::slot_to_sample_index(slot, *total_channels, *embed_channels)?;
+                Some((f64::from(*samples.get(idx)?), f64::from(u16::MAX)))
+            }
+        }
+    }
+
+    fn slot_costs(&self, width: usize, height: usize) -> Result<Vec<f64>, WhisperError> {
+        let num_slots = self.num_slots()?;
+        let (embed_channels, total_channels, max_val) = match self {
+            Self::U8 {
+                embed_channels,
+                total_channels,
+                ..
+            } => (*embed_channels, *total_channels, f64::from(u8::MAX)),
+            Self::U16 {
+                embed_channels,
+                total_channels,
+                ..
+            } => (*embed_channels, *total_channels, f64::from(u16::MAX)),
+        };
+        let pixel_count = width
+            .checked_mul(height)
+            .ok_or_else(|| WhisperError::InvalidInput("image dimensions overflow".to_owned()))?;
+        let mut costs = vec![1.0f64; num_slots];
+
+        for c in 0..embed_channels {
+            let mut plane = vec![0.0f64; pixel_count];
+            for (p, dst) in plane.iter_mut().enumerate() {
+                let idx = p.saturating_mul(total_channels).saturating_add(c);
+                *dst = match self {
+                    Self::U8 { samples, .. } => samples.get(idx).map_or(0.0, |&v| f64::from(v)),
+                    Self::U16 { samples, .. } => samples.get(idx).map_or(0.0, |&v| f64::from(v)),
+                };
+            }
+            let c_costs = suniward_costs(&plane, width, height, max_val);
+            for (p, &cost) in c_costs.iter().enumerate() {
+                let slot = p.saturating_mul(embed_channels).saturating_add(c);
+                if let Some(dst) = costs.get_mut(slot) {
+                    *dst = cost;
+                }
+            }
+        }
+
+        // Suppress unused helper warning if optimized differently
+        let _ = self.slot_value_and_max(0);
+        Ok(costs)
     }
 
     fn to_raw_bytes(&self) -> Vec<u8> {
@@ -346,7 +418,19 @@ impl PixelStorage {
     }
 }
 
-/// Lossless PNG or BMP steganographic carrier using key-seeded LSB scattering.
+/// Embedding method for PNG/BMP image carriers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImageMethod {
+    /// Scattered ±1 LSB matching (fast, full capacity, defeats PoV chi-square).
+    #[default]
+    Standard,
+    /// Content-adaptive S-UNIWARD + rate-1/2 Syndrome-Trellis Codes (STC) with ±1 LSB matching.
+    /// Concentrates changes in noisy/textured regions at half the raw capacity.
+    Adaptive,
+}
+
+/// Lossless PNG or BMP steganographic carrier using key-seeded LSB matching
+/// (and optional S-UNIWARD + STC adaptive embedding).
 ///
 /// Metadata behavior on re-encode:
 /// - **PNG**: preserves ICC profiles (`iCCP`) and EXIF (`eXIf`) via `image`'s
@@ -366,6 +450,7 @@ pub struct ImageCarrier {
     dropped_png_chunks: Vec<String>,
     kdf: KdfParams,
     max_payload_bytes: usize,
+    method: ImageMethod,
 }
 
 impl ImageCarrier {
@@ -441,7 +526,20 @@ impl ImageCarrier {
             dropped_png_chunks,
             kdf,
             max_payload_bytes: limits.max_payload_bytes,
+            method: ImageMethod::Standard,
         })
+    }
+
+    /// Select between [`ImageMethod::Standard`] (±1 LSB matching) and
+    /// [`ImageMethod::Adaptive`] (S-UNIWARD + STC).
+    pub fn with_method(mut self, method: ImageMethod) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// Return the active [`ImageMethod`].
+    pub fn method(&self) -> ImageMethod {
+        self.method
     }
 
     fn encode_image(&self, storage: &PixelStorage) -> Result<(Vec<u8>, Vec<String>), WhisperError> {
@@ -567,7 +665,14 @@ impl Carrier for ImageCarrier {
 
     fn capacity(&self) -> Result<CapacityInfo, WhisperError> {
         let num_slots = self.storage.num_slots()?;
-        let raw_bytes = num_slots / 8;
+        let raw_bytes = match self.method {
+            ImageMethod::Standard => num_slots / 8,
+            ImageMethod::Adaptive => {
+                let body_slots = num_slots.saturating_sub(SALT_BITS);
+                let body_bits = body_slots / STC_W;
+                (SALT_BITS + body_bits) / 8
+            }
+        };
         let usable_bytes = CapacityInfo::usable_from_raw(raw_bytes);
         Ok(CapacityInfo {
             format: self.format,
@@ -609,32 +714,105 @@ impl Carrier for ImageCarrier {
         let (envelope, keys) =
             seal_with_keys(passphrase, payload, self.max_payload_bytes, &self.kdf)?;
 
+        let mut coin_seed = [0u8; 32];
+        SysRng
+            .try_fill_bytes(&mut coin_seed)
+            .map_err(|_| WhisperError::CryptoFailure)?;
+        let mut coin_rng = ChaCha20Rng::from_seed(coin_seed);
+
         let mut storage = self.clone_storage();
 
-        // Write fixed-position 16-byte salt (slots 0..128)
+        // Write fixed-position 16-byte salt (slots 0..128) using ±1 LSB matching
         for (slot, bit) in bytes_to_bits(&envelope.salt).enumerate() {
-            storage.write_lsb(slot, bit)?;
+            let coin = (coin_rng.next_u32() & 1) != 0;
+            storage.write_lsb(slot, bit, coin)?;
         }
 
-        // Write encrypted header + encrypted payload into key-seeded scattered slots
-        let body_len = ENCRYPTED_HEADER_LEN
-            .checked_add(envelope.encrypted_payload.len())
-            .ok_or(WhisperError::CryptoFailure)?;
-        let body_bits_count = body_len.checked_mul(8).ok_or(WhisperError::CryptoFailure)?;
+        match self.method {
+            ImageMethod::Standard => {
+                let body_len = ENCRYPTED_HEADER_LEN
+                    .checked_add(envelope.encrypted_payload.len())
+                    .ok_or(WhisperError::CryptoFailure)?;
+                let body_bits_count = body_len.checked_mul(8).ok_or(WhisperError::CryptoFailure)?;
 
-        let mut scatter =
-            ScatterIter::new(offset, scatter_slots, body_bits_count, keys.scatter_rng());
-        let body_bits = bytes_to_bits(&envelope.encrypted_header)
-            .chain(bytes_to_bits(&envelope.encrypted_payload));
-        for bit in body_bits {
-            let slot = scatter.next().ok_or(WhisperError::InsufficientCapacity {
-                required: required_bytes,
-                available: cap.raw_bytes,
-            })?;
-            storage.write_lsb(slot, bit)?;
+                let mut scatter =
+                    ScatterIter::new(offset, scatter_slots, body_bits_count, keys.scatter_rng());
+                let body_bits = bytes_to_bits(&envelope.encrypted_header)
+                    .chain(bytes_to_bits(&envelope.encrypted_payload));
+                for bit in body_bits {
+                    let slot = scatter.next().ok_or(WhisperError::InsufficientCapacity {
+                        required: required_bytes,
+                        available: cap.raw_bytes,
+                    })?;
+                    let coin = (coin_rng.next_u32() & 1) != 0;
+                    storage.write_lsb(slot, bit, coin)?;
+                }
+            }
+            ImageMethod::Adaptive => {
+                let costs = self
+                    .storage
+                    .slot_costs(self.width as usize, self.height as usize)?;
+                let header_bits: Vec<u8> = bytes_to_bits(&envelope.encrypted_header).collect();
+                let payload_bits: Vec<u8> = bytes_to_bits(&envelope.encrypted_payload).collect();
+                let header_slots_n = header_bits
+                    .len()
+                    .checked_mul(STC_W)
+                    .ok_or(WhisperError::CryptoFailure)?;
+                let payload_slots_n = payload_bits
+                    .len()
+                    .checked_mul(STC_W)
+                    .ok_or(WhisperError::CryptoFailure)?;
+                let total_body_slots = header_slots_n
+                    .checked_add(payload_slots_n)
+                    .ok_or(WhisperError::CryptoFailure)?;
+
+                let mut scatter =
+                    ScatterIter::new(offset, scatter_slots, total_body_slots, keys.scatter_rng());
+
+                // Header STC block
+                let mut h_slots = Vec::with_capacity(header_slots_n);
+                let mut h_cover = Vec::with_capacity(header_slots_n);
+                let mut h_costs = Vec::with_capacity(header_slots_n);
+                for _ in 0..header_slots_n {
+                    let slot = scatter.next().ok_or(WhisperError::InsufficientCapacity {
+                        required: required_bytes,
+                        available: cap.raw_bytes,
+                    })?;
+                    h_slots.push(slot);
+                    h_cover.push(self.storage.read_lsb(slot)?);
+                    h_costs.push(*costs.get(slot).unwrap_or(&1.0));
+                }
+                let h_stego = stc_embed(&h_cover, &h_costs, &header_bits)?;
+                for (&slot, &bit) in h_slots.iter().zip(h_stego.iter()) {
+                    let coin = (coin_rng.next_u32() & 1) != 0;
+                    storage.write_lsb(slot, bit, coin)?;
+                }
+
+                // Payload STC block
+                let mut p_slots = Vec::with_capacity(payload_slots_n);
+                let mut p_cover = Vec::with_capacity(payload_slots_n);
+                let mut p_costs = Vec::with_capacity(payload_slots_n);
+                for _ in 0..payload_slots_n {
+                    let slot = scatter.next().ok_or(WhisperError::InsufficientCapacity {
+                        required: required_bytes,
+                        available: cap.raw_bytes,
+                    })?;
+                    p_slots.push(slot);
+                    p_cover.push(self.storage.read_lsb(slot)?);
+                    p_costs.push(*costs.get(slot).unwrap_or(&1.0));
+                }
+                let p_stego = stc_embed(&p_cover, &p_costs, &payload_bits)?;
+                for (&slot, &bit) in p_slots.iter().zip(p_stego.iter()) {
+                    let coin = (coin_rng.next_u32() & 1) != 0;
+                    storage.write_lsb(slot, bit, coin)?;
+                }
+            }
         }
 
-        let (bytes, warnings) = self.encode_image(&storage)?;
+        let (bytes, mut warnings) = self.encode_image(&storage)?;
+        if let Some(w) = fill_ratio_warning(required_bytes, cap.raw_bytes) {
+            warnings.push(w);
+        }
         Ok(EmbedOutput { bytes, warnings })
     }
 
@@ -664,54 +842,114 @@ impl Carrier for ImageCarrier {
 
         let keys = derive_keys(passphrase, &salt, &self.kdf)?;
 
-        // Phase 2: read encrypted header via key-seeded permutation
-        let header_bits_len = ENCRYPTED_HEADER_LEN * 8;
-        let mut scatter =
-            ScatterIter::new(offset, scatter_slots, header_bits_len, keys.scatter_rng());
+        match self.method {
+            ImageMethod::Standard => {
+                // Phase 2: read encrypted header via key-seeded permutation
+                let header_bits_len = ENCRYPTED_HEADER_LEN * 8;
+                let mut scatter =
+                    ScatterIter::new(offset, scatter_slots, header_bits_len, keys.scatter_rng());
 
-        let mut header_bits = [0u8; ENCRYPTED_HEADER_LEN * 8];
-        for out_bit in &mut header_bits {
-            let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
-            *out_bit = self.storage.read_lsb(slot)?;
+                let mut header_bits = [0u8; ENCRYPTED_HEADER_LEN * 8];
+                for out_bit in &mut header_bits {
+                    let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
+                    *out_bit = self.storage.read_lsb(slot)?;
+                }
+                let header_vec =
+                    bits_to_bytes(&header_bits).map_err(|_| WhisperError::ExtractionFailed)?;
+                let encrypted_header: [u8; ENCRYPTED_HEADER_LEN] = header_vec
+                    .try_into()
+                    .map_err(|_| WhisperError::ExtractionFailed)?;
+
+                let header = decrypt_header(
+                    &keys,
+                    &salt,
+                    &encrypted_header,
+                    cap.usable_bytes,
+                    self.max_payload_bytes,
+                )?;
+
+                // Phase 3: read exact remaining payload + GCM tag bits
+                let ct_len = header
+                    .payload_len
+                    .checked_add(TAG_LEN)
+                    .ok_or(WhisperError::ExtractionFailed)?;
+                let ct_bits_len = ct_len
+                    .checked_mul(8)
+                    .ok_or(WhisperError::ExtractionFailed)?;
+
+                let mut ct_bits = Vec::with_capacity(ct_bits_len);
+                for _ in 0..ct_bits_len {
+                    let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
+                    ct_bits.push(self.storage.read_lsb(slot)?);
+                }
+                let encrypted_payload =
+                    bits_to_bytes(&ct_bits).map_err(|_| WhisperError::ExtractionFailed)?;
+
+                decrypt_payload(
+                    &keys,
+                    &salt,
+                    &encrypted_header,
+                    &encrypted_payload,
+                    header.payload_len,
+                )
+            }
+            ImageMethod::Adaptive => {
+                let header_bits_len = ENCRYPTED_HEADER_LEN * 8;
+                let header_slots_n = header_bits_len
+                    .checked_mul(STC_W)
+                    .ok_or(WhisperError::ExtractionFailed)?;
+                let mut scatter =
+                    ScatterIter::new(offset, scatter_slots, header_slots_n, keys.scatter_rng());
+
+                let mut h_stego = Vec::with_capacity(header_slots_n);
+                for _ in 0..header_slots_n {
+                    let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
+                    h_stego.push(self.storage.read_lsb(slot)?);
+                }
+                let header_bits = stc_extract(&h_stego, header_bits_len)?;
+                let header_vec =
+                    bits_to_bytes(&header_bits).map_err(|_| WhisperError::ExtractionFailed)?;
+                let encrypted_header: [u8; ENCRYPTED_HEADER_LEN] = header_vec
+                    .try_into()
+                    .map_err(|_| WhisperError::ExtractionFailed)?;
+
+                let header = decrypt_header(
+                    &keys,
+                    &salt,
+                    &encrypted_header,
+                    cap.usable_bytes,
+                    self.max_payload_bytes,
+                )?;
+
+                let ct_len = header
+                    .payload_len
+                    .checked_add(TAG_LEN)
+                    .ok_or(WhisperError::ExtractionFailed)?;
+                let ct_bits_len = ct_len
+                    .checked_mul(8)
+                    .ok_or(WhisperError::ExtractionFailed)?;
+                let payload_slots_n = ct_bits_len
+                    .checked_mul(STC_W)
+                    .ok_or(WhisperError::ExtractionFailed)?;
+
+                let mut p_stego = Vec::with_capacity(payload_slots_n);
+                for _ in 0..payload_slots_n {
+                    let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
+                    p_stego.push(self.storage.read_lsb(slot)?);
+                }
+                let ct_bits = stc_extract(&p_stego, ct_bits_len)?;
+                let encrypted_payload =
+                    bits_to_bytes(&ct_bits).map_err(|_| WhisperError::ExtractionFailed)?;
+
+                decrypt_payload(
+                    &keys,
+                    &salt,
+                    &encrypted_header,
+                    &encrypted_payload,
+                    header.payload_len,
+                )
+            }
         }
-        let header_vec = bits_to_bytes(&header_bits).map_err(|_| WhisperError::ExtractionFailed)?;
-        let encrypted_header: [u8; ENCRYPTED_HEADER_LEN] = header_vec
-            .try_into()
-            .map_err(|_| WhisperError::ExtractionFailed)?;
-
-        // Validate decoded length against carrier capacity and max size BEFORE allocating payload buffer
-        let header = decrypt_header(
-            &keys,
-            &salt,
-            &encrypted_header,
-            cap.usable_bytes,
-            self.max_payload_bytes,
-        )?;
-
-        // Phase 3: read exact remaining payload + GCM tag bits
-        let ct_len = header
-            .payload_len
-            .checked_add(TAG_LEN)
-            .ok_or(WhisperError::ExtractionFailed)?;
-        let ct_bits_len = ct_len
-            .checked_mul(8)
-            .ok_or(WhisperError::ExtractionFailed)?;
-
-        let mut ct_bits = Vec::with_capacity(ct_bits_len);
-        for _ in 0..ct_bits_len {
-            let slot = scatter.next().ok_or(WhisperError::ExtractionFailed)?;
-            ct_bits.push(self.storage.read_lsb(slot)?);
-        }
-        let encrypted_payload =
-            bits_to_bytes(&ct_bits).map_err(|_| WhisperError::ExtractionFailed)?;
-
-        decrypt_payload(
-            &keys,
-            &salt,
-            &encrypted_header,
-            &encrypted_payload,
-            header.payload_len,
-        )
     }
 }
 
@@ -1008,5 +1246,44 @@ mod tests {
         };
         assert!(ImageCarrier::from_bytes_with_limits(&cover, tight).is_err());
         assert!(ImageCarrier::from_bytes_with_limits(&cover, Limits::default()).is_ok());
+    }
+
+    #[test]
+    fn adaptive_suniward_stc_round_trip_and_wrong_passphrase() {
+        let img = sample_rgb8(36, 36);
+        let mut cover = Vec::new();
+        PngEncoder::new(&mut cover)
+            .write_image(
+                img.as_bytes(),
+                img.width(),
+                img.height(),
+                img.color().into(),
+            )
+            .unwrap();
+
+        let pass = Passphrase::new("adaptive-pw".to_owned());
+        let wrong = Passphrase::new("wrong-pw".to_owned());
+        let payload = b"adaptive s-uniward + stc payload!";
+
+        let carrier = ImageCarrier::from_bytes_with_kdf(&cover, test_kdf())
+            .unwrap()
+            .with_method(ImageMethod::Adaptive);
+        assert_eq!(carrier.method(), ImageMethod::Adaptive);
+        let stego = carrier.embed(payload, &pass).unwrap();
+
+        let extracted = ImageCarrier::from_bytes_with_kdf(&stego.bytes, test_kdf())
+            .unwrap()
+            .with_method(ImageMethod::Adaptive)
+            .extract(&pass)
+            .unwrap();
+        assert_eq!(extracted.as_slice(), payload);
+
+        assert!(matches!(
+            ImageCarrier::from_bytes_with_kdf(&stego.bytes, test_kdf())
+                .unwrap()
+                .with_method(ImageMethod::Adaptive)
+                .extract(&wrong),
+            Err(WhisperError::ExtractionFailed)
+        ));
     }
 }

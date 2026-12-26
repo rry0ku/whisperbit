@@ -6,6 +6,7 @@
 //!
 //! This crate performs no terminal I/O.
 
+pub mod adaptive;
 pub mod carrier;
 pub mod crypto;
 pub mod detect;
@@ -13,6 +14,7 @@ pub mod error;
 pub mod formats;
 pub mod limits;
 pub mod lsb;
+pub mod stc;
 
 pub use carrier::{CapacityInfo, Carrier, EmbedOutput, Format};
 pub use crypto::{
@@ -28,7 +30,7 @@ pub use detect::{
 pub use error::WhisperError;
 pub use formats::flac::{FlacCarrier, detect_flac};
 pub use formats::git::{GitCarrier, MIN_GIT_COMMITS, is_git_repo};
-pub use formats::image::{ImageCarrier, detect_image_format};
+pub use formats::image::{ImageCarrier, ImageMethod, detect_image_format};
 pub use formats::jpeg::{JpegCarrier, detect_jpeg};
 pub use formats::mp3::{Mp3Carrier, detect_mp3};
 pub use formats::pdf::{PdfCarrier, PdfMethod, detect_pdf};

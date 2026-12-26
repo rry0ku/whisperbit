@@ -4,8 +4,9 @@ use std::thread;
 
 use anyhow::{Context, bail};
 use whisperbit_core::{
-    Carrier, DEFAULT_MAX_PAYLOAD_BYTES, GitCarrier, Likelihood, Limits, Passphrase, PdfCarrier,
-    PdfMethod, QrCarrier, detect_bytes, detect_git_repo, detect_pdf, is_git_repo, open_carrier,
+    Carrier, DEFAULT_MAX_PAYLOAD_BYTES, GitCarrier, ImageCarrier, ImageMethod, Likelihood, Limits,
+    Passphrase, PdfCarrier, PdfMethod, QrCarrier, detect_bytes, detect_git_repo,
+    detect_image_format, detect_pdf, is_git_repo, open_carrier,
 };
 
 use crate::io::{read_file_bounded, write_file_safe};
@@ -85,6 +86,7 @@ pub enum JobRequest {
         branch: Option<String>,
         pdf_method: PdfMethodChoice,
         format: FormatChoice,
+        adaptive: bool,
         force: bool,
         passphrase: Passphrase,
     },
@@ -94,6 +96,7 @@ pub enum JobRequest {
         branch: Option<String>,
         pdf_method: PdfMethodChoice,
         format: FormatChoice,
+        adaptive: bool,
         force: bool,
         passphrase: Passphrase,
     },
@@ -103,6 +106,7 @@ pub enum JobRequest {
         branch: Option<String>,
         pdf_method: PdfMethodChoice,
         format: FormatChoice,
+        adaptive: bool,
     },
     Detect {
         paths: Vec<PathBuf>,
@@ -132,6 +136,39 @@ pub fn spawn_job(request: JobRequest) -> Receiver<JobResult> {
     rx
 }
 
+fn open_tui_carrier(
+    bytes: &[u8],
+    format: FormatChoice,
+    pdf_method: PdfMethodChoice,
+    adaptive: bool,
+) -> anyhow::Result<Box<dyn Carrier>> {
+    if format == FormatChoice::Qr {
+        if adaptive {
+            bail!("Adaptive mode is only supported for PNG/BMP image carriers");
+        }
+        return Ok(Box::new(QrCarrier::from_bytes(bytes)?));
+    }
+    if detect_pdf(bytes) {
+        if adaptive {
+            bail!("Adaptive mode is only supported for PNG/BMP image carriers");
+        }
+        return Ok(Box::new(PdfCarrier::from_bytes_with_method(
+            bytes,
+            pdf_method.to_core(),
+            Limits::default(),
+        )?));
+    }
+    if adaptive {
+        if detect_image_format(bytes).is_some() {
+            return Ok(Box::new(
+                ImageCarrier::from_bytes(bytes)?.with_method(ImageMethod::Adaptive),
+            ));
+        }
+        bail!("Adaptive mode is only supported for PNG/BMP image carriers");
+    }
+    Ok(open_carrier(bytes)?)
+}
+
 fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
     match request {
         JobRequest::Embed {
@@ -141,6 +178,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
             branch,
             pdf_method,
             format,
+            adaptive,
             force,
             passphrase,
         } => {
@@ -169,17 +207,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
             }
 
             let carrier_bytes = read_file_bounded(&carrier_path, MAX_CARRIER_FILE_BYTES)?;
-            let carrier: Box<dyn Carrier> = if format == FormatChoice::Qr {
-                Box::new(QrCarrier::from_bytes(&carrier_bytes)?)
-            } else if detect_pdf(&carrier_bytes) {
-                Box::new(PdfCarrier::from_bytes_with_method(
-                    &carrier_bytes,
-                    pdf_method.to_core(),
-                    Limits::default(),
-                )?)
-            } else {
-                open_carrier(&carrier_bytes)?
-            };
+            let carrier = open_tui_carrier(&carrier_bytes, format, pdf_method, adaptive)?;
             let output = carrier.embed(&payload_bytes, &passphrase)?;
             write_file_safe(&out_path, &output.bytes, force)?;
             Ok(JobOutcome {
@@ -201,6 +229,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
             branch,
             pdf_method,
             format,
+            adaptive,
             force,
             passphrase,
         } => {
@@ -210,17 +239,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                     .extract(&passphrase)?
             } else {
                 let carrier_bytes = read_file_bounded(&carrier_path, MAX_CARRIER_FILE_BYTES)?;
-                let carrier: Box<dyn Carrier> = if format == FormatChoice::Qr {
-                    Box::new(QrCarrier::from_bytes(&carrier_bytes)?)
-                } else if detect_pdf(&carrier_bytes) {
-                    Box::new(PdfCarrier::from_bytes_with_method(
-                        &carrier_bytes,
-                        pdf_method.to_core(),
-                        Limits::default(),
-                    )?)
-                } else {
-                    open_carrier(&carrier_bytes)?
-                };
+                let carrier = open_tui_carrier(&carrier_bytes, format, pdf_method, adaptive)?;
                 carrier.extract(&passphrase)?
             };
             write_file_safe(&out_path, plaintext.as_slice(), force)?;
@@ -241,6 +260,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
             branch,
             pdf_method,
             format,
+            adaptive,
         } => {
             if carrier_paths.is_empty() {
                 bail!("enter at least one carrier path");
@@ -275,23 +295,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                         .map_err(anyhow::Error::from)
                 } else {
                     read_file_bounded(&path, MAX_CARRIER_FILE_BYTES)
-                        .and_then(|bytes| {
-                            if format == FormatChoice::Qr {
-                                QrCarrier::from_bytes(&bytes)
-                                    .map(|c| Box::new(c) as Box<dyn Carrier>)
-                                    .map_err(anyhow::Error::from)
-                            } else if detect_pdf(&bytes) {
-                                PdfCarrier::from_bytes_with_method(
-                                    &bytes,
-                                    pdf_method.to_core(),
-                                    Limits::default(),
-                                )
-                                .map(|c| Box::new(c) as Box<dyn Carrier>)
-                                .map_err(anyhow::Error::from)
-                            } else {
-                                open_carrier(&bytes).map_err(anyhow::Error::from)
-                            }
-                        })
+                        .and_then(|bytes| open_tui_carrier(&bytes, format, pdf_method, adaptive))
                         .and_then(|carrier| carrier.capacity().map_err(anyhow::Error::from))
                 };
 

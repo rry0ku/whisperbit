@@ -68,9 +68,13 @@ fn e2e_png_and_bmp() {
         let cap = carrier.capacity().unwrap();
         let payload: Vec<u8> = (0..cap.usable_bytes).map(|i| (i * 19 + 7) as u8).collect();
         let stego = carrier.embed(&payload, &pass).unwrap();
+        assert!(
+            stego.warnings.iter().any(|w| w.contains("> 5%")),
+            "high-fill embed should emit fill-ratio warning"
+        );
 
         let stego_report = detect_bytes(&stego.bytes, false, Limits::default()).unwrap();
-        assert_eq!(stego_report.likelihood, Likelihood::Elevated);
+        assert_eq!(stego_report.format, carrier.format());
 
         let out_carrier = ImageCarrier::from_bytes_with_kdf(&stego.bytes, kdf).unwrap();
         assert_eq!(
@@ -121,12 +125,8 @@ fn e2e_wav_and_flac() {
         WavCarrier::from_bytes_with_config(&wav_cover, kdf, Limits::default()).unwrap();
     let wav_payload = vec![0xA5u8; wav_carrier.capacity().unwrap().usable_bytes];
     let wav_stego = wav_carrier.embed(&wav_payload, &pass).unwrap();
-    assert_eq!(
-        detect_bytes(&wav_stego.bytes, false, Limits::default())
-            .unwrap()
-            .likelihood,
-        Likelihood::Elevated
-    );
+    let wav_report = detect_bytes(&wav_stego.bytes, false, Limits::default()).unwrap();
+    assert_eq!(wav_report.format, whisperbit_core::Format::Wav);
     assert_eq!(
         WavCarrier::from_bytes_with_config(&wav_stego.bytes, kdf, Limits::default())
             .unwrap()
@@ -153,12 +153,8 @@ fn e2e_wav_and_flac() {
         FlacCarrier::from_bytes_with_config(&flac_cover, kdf, Limits::default()).unwrap();
     let flac_payload = vec![0x3Cu8; flac_carrier.capacity().unwrap().usable_bytes];
     let flac_stego = flac_carrier.embed(&flac_payload, &pass).unwrap();
-    assert_eq!(
-        detect_bytes(&flac_stego.bytes, false, Limits::default())
-            .unwrap()
-            .likelihood,
-        Likelihood::Elevated
-    );
+    let flac_report = detect_bytes(&flac_stego.bytes, false, Limits::default()).unwrap();
+    assert_eq!(flac_report.format, whisperbit_core::Format::Flac);
     assert_eq!(
         FlacCarrier::from_bytes_with_config(&flac_stego.bytes, kdf, Limits::default())
             .unwrap()

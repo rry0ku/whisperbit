@@ -2,6 +2,9 @@
 
 ## Theory & Pixel Preservation
 - Stores the 16-byte salt in fixed bit slots `0..128` (MSB-first), then scatters the encrypted header and payload across remaining slots using a pinned `u32` Fisher-Yates permutation (`ScatterIter`) seeded from `HKDF-SHA256(Argon2id(...))`.
+- **LSB Matching (±1):** standard mode modifies samples by `+1` or `-1` (chosen randomly via `SysRng`-seeded `ChaCha20Rng` and clamped at `0`/`max`) when bit 0 differs. Extraction still reads only bit 0 (100% compatible with existing golden fixtures), while Pairs-of-Values artifacts created by simple LSB replacement are eliminated.
+- **Content-adaptive S-UNIWARD + STC (`--adaptive`):** optional mode combining Daubechies-8 (`db8`) 2D directional wavelet residuals (`LH`, `HL`, `HH`) with a rate-`1/2` binary Syndrome-Trellis Code (`h = 7`, `w = 2`, 128-state Viterbi solver) and `±1` LSB matching. High-cost flat/saturated pixels are avoided in favor of noisy textures at half raw capacity.
+- **Fill-ratio warning:** embeds exceeding `5%` of raw capacity emit an explicit warning.
 - `ScatterIter` automatically uses a sparse `HashMap<u32, u32>` for low-fill embeds and switches to a dense `Vec<u32>` when requested bits reach `>= 25%` of slots. Both produce identical index sequences (covered by unit tests and golden vectors).
 - **Pixel preservation:**
   - `Rgb8`/`Rgba8`/`Rgb16`/`Rgba16`: 3 bits/pixel (R, G, B); alpha channel untouched.
@@ -14,10 +17,10 @@
 - **BMP:** `image::codecs::bmp::BmpEncoder` does not preserve ICC or EXIF metadata; warnings are emitted if present on input.
 
 ## Detection & Thresholds
-Uses Westfeld & Pfitzmann Pairs-of-Values `(2k, 2k+1)` chi-square with Wilson-Hilferty upper-tail p-value:
-- `p >= 0.95` → `elevated`
-- `0.50 <= p < 0.95` → `moderate`
-- `p < 0.50` → `low`
+Uses both Westfeld & Pfitzmann Pairs-of-Values `(2k, 2k+1)` chi-square (Wilson-Hilferty upper-tail p-value) and **RS Analysis** (Fridrich, Goljan & Du 2001) with 4-byte groups and masks `M = [0, 1, 1, 0]` / `-M = [0, -1, -1, 0]`:
+- PoV: `p >= 0.95` elevated, `0.50 <= p < 0.95` moderate, `p < 0.50` low.
+- RS asymmetry `delta = |R_M - R_-M| + |S_M - S_-M|`: `>= 0.08` elevated, `>= 0.03` moderate.
+- Note: both PoV and RS specifically catch **LSB replacement**. `±1` LSB matching and S-UNIWARD+STC intentionally evade both tests (which does **not** make them invisible to modern Rich Model or deep-learning steganalyzers).
 
 ### Honest False-Positive / False-Negative Caveats
 - **Low-fill scattered LSB** can evade global PoV chi-square completely.

@@ -158,6 +158,20 @@ fn render_form(frame: &mut Frame, app: &App, area: Rect) {
                     ),
                 ]));
             }
+            FieldId::Adaptive => {
+                let mark = if app.adaptive { "[x] on" } else { "[ ] off" };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{prefix}{}: ", field.label(app.tab)), label_style),
+                    Span::styled(
+                        mark,
+                        if is_focused {
+                            Style::default().add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default()
+                        },
+                    ),
+                ]));
+            }
             FieldId::Overwrite => {
                 let mark = if app.overwrite { "[x] yes" } else { "[ ] no" };
                 lines.push(Line::from(vec![

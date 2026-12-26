@@ -60,6 +60,9 @@ pub enum Command {
         /// Override auto-detected format (use `qr` for QR code RS steganography).
         #[arg(long, value_enum)]
         format: Option<CliFormat>,
+        /// Use content-adaptive S-UNIWARD + STC embedding (PNG/BMP only).
+        #[arg(long)]
+        adaptive: bool,
         /// Allow overwriting an existing output file (never overwrites Git branches).
         #[arg(long)]
         force: bool,
@@ -81,6 +84,9 @@ pub enum Command {
         /// Override auto-detected format (use `qr` for QR code RS steganography).
         #[arg(long, value_enum)]
         format: Option<CliFormat>,
+        /// Extract using content-adaptive S-UNIWARD + STC decoding (PNG/BMP only).
+        #[arg(long)]
+        adaptive: bool,
         /// Allow overwriting existing output file(s).
         #[arg(long)]
         force: bool,
@@ -102,6 +108,9 @@ pub enum Command {
         /// Override auto-detected format (use `qr` for QR code RS steganography).
         #[arg(long, value_enum)]
         format: Option<CliFormat>,
+        /// Measure capacity for content-adaptive S-UNIWARD + STC mode (PNG/BMP only).
+        #[arg(long)]
+        adaptive: bool,
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,

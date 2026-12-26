@@ -235,6 +235,7 @@ impl Carrier for FlacCarrier {
             passphrase,
             &self.kdf,
             self.limits.max_payload_bytes,
+            u16::try_from(self.bits_per_sample).unwrap_or(16),
         )?;
         let bytes = self.encode_flac(&modified)?;
 
@@ -339,10 +340,9 @@ mod tests {
                 assert_eq!(out.samples().len(), samples.len());
 
                 for (i, (&orig, &mod_s)) in samples.iter().zip(out.samples().iter()).enumerate() {
-                    assert_eq!(
-                        (orig ^ mod_s) & !1,
-                        0,
-                        "FLAC sample {i} (bits={bits}, ch={channels}) changed beyond bit 0: orig={orig}, mod={mod_s}"
+                    assert!(
+                        orig.abs_diff(mod_s) <= 1,
+                        "FLAC sample {i} (bits={bits}, ch={channels}) changed by more than ±1: orig={orig}, mod={mod_s}"
                     );
                 }
 

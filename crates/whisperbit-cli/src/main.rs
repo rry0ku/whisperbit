@@ -14,8 +14,9 @@ use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
 use serde::Serialize;
 use whisperbit_core::{
-    Carrier, DEFAULT_MAX_PAYLOAD_BYTES, DetectionReport, Format, GitCarrier, Limits, PdfCarrier,
-    PdfMethod, QrCarrier, detect_bytes, detect_git_repo, detect_pdf, is_git_repo, open_carrier,
+    Carrier, DEFAULT_MAX_PAYLOAD_BYTES, DetectionReport, Format, GitCarrier, ImageCarrier,
+    ImageMethod, Limits, PdfCarrier, PdfMethod, QrCarrier, detect_bytes, detect_git_repo,
+    detect_image_format, detect_pdf, is_git_repo, open_carrier,
 };
 
 use crate::cli::{Cli, CliFormat, Command};
@@ -76,7 +77,59 @@ fn make_progress_bar(len: usize, suppress: bool) -> ProgressBar {
     pb
 }
 
+fn harden_process() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        let _ = setrlimit(
+            Resource::Core,
+            Rlimit {
+                current: Some(0),
+                maximum: Some(0),
+            },
+        );
+    }
+}
+
+fn open_non_git_carrier(
+    bytes: &[u8],
+    format: Option<CliFormat>,
+    method: Option<cli::CliPdfMethod>,
+    adaptive: bool,
+) -> anyhow::Result<Box<dyn Carrier>> {
+    if format == Some(CliFormat::Qr) {
+        if adaptive {
+            bail!("--adaptive is only supported for PNG/BMP image carriers");
+        }
+        return Ok(Box::new(QrCarrier::from_bytes(bytes)?));
+    }
+    if detect_pdf(bytes) {
+        if adaptive {
+            bail!("--adaptive is only supported for PNG/BMP image carriers");
+        }
+        let m: PdfMethod = method.map(Into::into).unwrap_or_default();
+        return Ok(Box::new(PdfCarrier::from_bytes_with_method(
+            bytes,
+            m,
+            Limits::default(),
+        )?));
+    }
+    if method.is_some() {
+        bail!("--method is only supported for PDF carriers");
+    }
+    if adaptive {
+        if detect_image_format(bytes).is_some() {
+            return Ok(Box::new(
+                ImageCarrier::from_bytes(bytes)?.with_method(ImageMethod::Adaptive),
+            ));
+        }
+        bail!("--adaptive is only supported for PNG/BMP image carriers");
+    }
+    Ok(open_carrier(bytes)?)
+}
+
 fn main() -> anyhow::Result<()> {
+    harden_process();
     let cli = Cli::parse();
 
     let command = match cli.command {
@@ -101,6 +154,7 @@ fn main() -> anyhow::Result<()> {
             branch,
             method,
             format,
+            adaptive,
             force,
         } => {
             let payload_bytes = read_file_bounded(&payload, MAX_PAYLOAD_FILE_BYTES)?;
@@ -123,21 +177,7 @@ fn main() -> anyhow::Result<()> {
             }
 
             let carrier_bytes = read_file_bounded(&input, MAX_CARRIER_FILE_BYTES)?;
-            let carrier: Box<dyn Carrier> = if format == Some(CliFormat::Qr) {
-                Box::new(QrCarrier::from_bytes(&carrier_bytes)?)
-            } else if detect_pdf(&carrier_bytes) {
-                let m: PdfMethod = method.map(Into::into).unwrap_or_default();
-                Box::new(PdfCarrier::from_bytes_with_method(
-                    &carrier_bytes,
-                    m,
-                    Limits::default(),
-                )?)
-            } else {
-                if method.is_some() {
-                    bail!("--method is only supported for PDF carriers");
-                }
-                open_carrier(&carrier_bytes)?
-            };
+            let carrier = open_non_git_carrier(&carrier_bytes, format, method, adaptive)?;
             let passphrase = prompt_passphrase(true)?;
             let output = carrier.embed(&payload_bytes, &passphrase)?;
             for warning in &output.warnings {
@@ -152,6 +192,7 @@ fn main() -> anyhow::Result<()> {
             branch,
             method,
             format,
+            adaptive,
             force,
         } => {
             for path in &input {
@@ -168,21 +209,7 @@ fn main() -> anyhow::Result<()> {
                         .extract(&passphrase)?
                 } else {
                     let carrier_bytes = read_file_bounded(single, MAX_CARRIER_FILE_BYTES)?;
-                    let carrier: Box<dyn Carrier> = if format == Some(CliFormat::Qr) {
-                        Box::new(QrCarrier::from_bytes(&carrier_bytes)?)
-                    } else if detect_pdf(&carrier_bytes) {
-                        let m: PdfMethod = method.map(Into::into).unwrap_or_default();
-                        Box::new(PdfCarrier::from_bytes_with_method(
-                            &carrier_bytes,
-                            m,
-                            Limits::default(),
-                        )?)
-                    } else {
-                        if method.is_some() {
-                            bail!("--method is only supported for PDF carriers");
-                        }
-                        open_carrier(&carrier_bytes)?
-                    };
+                    let carrier = open_non_git_carrier(&carrier_bytes, format, method, adaptive)?;
                     carrier.extract(&passphrase)?
                 };
                 write_file_safe(&out, plaintext.as_slice(), force)?;
@@ -205,21 +232,7 @@ fn main() -> anyhow::Result<()> {
                                 .extract(&passphrase)?
                         } else {
                             let bytes = read_file_bounded(path, MAX_CARRIER_FILE_BYTES)?;
-                            let carrier: Box<dyn Carrier> = if format == Some(CliFormat::Qr) {
-                                Box::new(QrCarrier::from_bytes(&bytes)?)
-                            } else if detect_pdf(&bytes) {
-                                let m: PdfMethod = method.map(Into::into).unwrap_or_default();
-                                Box::new(PdfCarrier::from_bytes_with_method(
-                                    &bytes,
-                                    m,
-                                    Limits::default(),
-                                )?)
-                            } else {
-                                if method.is_some() {
-                                    bail!("--method is only supported for PDF carriers");
-                                }
-                                open_carrier(&bytes)?
-                            };
+                            let carrier = open_non_git_carrier(&bytes, format, method, adaptive)?;
                             carrier.extract(&passphrase)?
                         };
                         write_file_safe(dest, plaintext.as_slice(), force)?;
@@ -252,6 +265,7 @@ fn main() -> anyhow::Result<()> {
             branch,
             method,
             format,
+            adaptive,
             json,
         } => {
             let payload_len: Option<usize> = match payload {
@@ -277,18 +291,7 @@ fn main() -> anyhow::Result<()> {
                     } else {
                         read_file_bounded(path, MAX_CARRIER_FILE_BYTES)
                             .and_then(|bytes| {
-                                if format == Some(CliFormat::Qr) {
-                                    QrCarrier::from_bytes(&bytes)
-                                        .map(|c| Box::new(c) as Box<dyn Carrier>)
-                                        .map_err(anyhow::Error::from)
-                                } else if detect_pdf(&bytes) {
-                                    let m: PdfMethod = method.map(Into::into).unwrap_or_default();
-                                    PdfCarrier::from_bytes_with_method(&bytes, m, Limits::default())
-                                        .map(|c| Box::new(c) as Box<dyn Carrier>)
-                                        .map_err(anyhow::Error::from)
-                                } else {
-                                    open_carrier(&bytes).map_err(anyhow::Error::from)
-                                }
+                                open_non_git_carrier(&bytes, format, method, adaptive)
                             })
                             .and_then(|carrier| carrier.capacity().map_err(anyhow::Error::from))
                     };

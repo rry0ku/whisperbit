@@ -12,6 +12,10 @@
 //! cover material because flipping `0 -> ±1` introduces faint, statistically
 //! obvious noise. [`detect_digital_silence_warning`] flags such runs as warnings.
 
+use rand::TryRng as _;
+use rand::rngs::SysRng;
+use rand_chacha::ChaCha20Rng;
+use rand_chacha::rand_core::{Rng as _, SeedableRng};
 use zeroize::Zeroizing;
 
 use crate::carrier::CapacityInfo;
@@ -21,7 +25,7 @@ use crate::crypto::{
 };
 use crate::error::WhisperError;
 use crate::limits::{Limits, PCM_BYTES_PER_SAMPLE_BUDGET};
-use crate::lsb::{SALT_BITS, ScatterIter, bits_to_bytes, bytes_to_bits};
+use crate::lsb::{SALT_BITS, ScatterIter, bits_to_bytes, bytes_to_bits, lsb_match_i32};
 
 const SILENCE_LONG_RUN_THRESHOLD: usize = 4_096;
 const SILENCE_MEDIUM_RUN_THRESHOLD: usize = 1_024;
@@ -87,13 +91,24 @@ pub fn detect_digital_silence_warning(samples: &[i32]) -> Option<String> {
     }
 }
 
-/// Embed an encrypted envelope into a cloned copy of `samples`.
+fn signed_pcm_bounds(bits_per_sample: u16) -> (i32, i32) {
+    let bits = u32::from(bits_per_sample.clamp(2, 32));
+    if bits == 32 {
+        (i32::MIN, i32::MAX)
+    } else {
+        let half = 1i32 << (bits - 1);
+        (-half, half - 1)
+    }
+}
+
+/// Embed an encrypted envelope into a cloned copy of `samples` using ±1 LSB matching.
 pub fn embed_pcm_samples(
     samples: &[i32],
     payload: &[u8],
     passphrase: &Passphrase,
     kdf: &KdfParams,
     max_payload_bytes: usize,
+    bits_per_sample: u16,
 ) -> Result<Vec<i32>, WhisperError> {
     let raw_bytes = samples.len() / 8;
     let required_bytes =
@@ -125,6 +140,14 @@ pub fn embed_pcm_samples(
     let offset = u32::try_from(SALT_BITS).map_err(|_| WhisperError::CryptoFailure)?;
 
     let (envelope, keys) = seal_with_keys(passphrase, payload, max_payload_bytes, kdf)?;
+    let (min_val, max_val) = signed_pcm_bounds(bits_per_sample);
+
+    let mut coin_seed = [0u8; 32];
+    SysRng
+        .try_fill_bytes(&mut coin_seed)
+        .map_err(|_| WhisperError::CryptoFailure)?;
+    let mut coin_rng = ChaCha20Rng::from_seed(coin_seed);
+
     let mut out = samples.to_vec();
 
     // Fixed-position 16-byte salt (slots 0..128)
@@ -132,7 +155,8 @@ pub fn embed_pcm_samples(
         let sample = out
             .get_mut(slot)
             .ok_or_else(|| WhisperError::InvalidInput("PCM slot out of bounds".to_owned()))?;
-        *sample = (*sample & !1) | i32::from(bit & 1);
+        let coin = (coin_rng.next_u32() & 1) != 0;
+        *sample = lsb_match_i32(*sample, bit, min_val, max_val, coin);
     }
 
     let body_len = ENCRYPTED_HEADER_LEN
@@ -151,7 +175,8 @@ pub fn embed_pcm_samples(
         let sample = out
             .get_mut(slot)
             .ok_or_else(|| WhisperError::InvalidInput("PCM slot out of bounds".to_owned()))?;
-        *sample = (*sample & !1) | i32::from(bit & 1);
+        let coin = (coin_rng.next_u32() & 1) != 0;
+        *sample = lsb_match_i32(*sample, bit, min_val, max_val, coin);
     }
 
     Ok(out)

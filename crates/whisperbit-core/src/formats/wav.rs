@@ -318,6 +318,7 @@ impl Carrier for WavCarrier {
             passphrase,
             &self.kdf,
             self.limits.max_payload_bytes,
+            self.spec.bits_per_sample,
         )?;
         let bytes = self.encode_wav(&modified)?;
 
@@ -418,10 +419,9 @@ mod tests {
                 assert_eq!(out.spec().sample_rate, 44_100);
                 assert_eq!(out.samples().len(), samples.len());
                 for (i, (&orig, &mod_s)) in samples.iter().zip(out.samples().iter()).enumerate() {
-                    assert_eq!(
-                        (orig ^ mod_s) & !1,
-                        0,
-                        "sample {i} (bits={bits}, ch={channels}) changed beyond bit 0: orig={orig}, mod={mod_s}"
+                    assert!(
+                        orig.abs_diff(mod_s) <= 1,
+                        "sample {i} (bits={bits}, ch={channels}) changed by more than ±1: orig={orig}, mod={mod_s}"
                     );
                 }
 

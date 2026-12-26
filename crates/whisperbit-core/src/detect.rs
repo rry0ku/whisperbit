@@ -146,15 +146,81 @@ fn likelihood_from_p(p: f64) -> Likelihood {
     }
 }
 
+/// RS Analysis (Fridrich, Goljan & Du 2001) asymmetry threshold for [`Likelihood::Elevated`].
+pub const RS_ELEVATED_DELTA_THRESHOLD: f64 = 0.08;
+
+/// RS Analysis asymmetry threshold for [`Likelihood::Moderate`].
+pub const RS_MODERATE_DELTA_THRESHOLD: f64 = 0.03;
+
+#[inline]
+fn rs_flip_pos(x: u8) -> u8 {
+    x ^ 1
+}
+
+#[inline]
+fn rs_flip_neg(x: u8) -> u8 {
+    match x {
+        0 => 255,
+        255 => 0,
+        v if v.is_multiple_of(2) => v - 1,
+        v => v + 1,
+    }
+}
+
+#[inline]
+fn rs_discrim(g: [u8; 4]) -> u32 {
+    u32::from(g[0].abs_diff(g[1])) + u32::from(g[1].abs_diff(g[2])) + u32::from(g[2].abs_diff(g[3]))
+}
+
+/// Compute RS Analysis `(r_m, s_m, r_neg_m, s_neg_m, delta)` over 4-byte groups
+/// with masks `M = [0, 1, 1, 0]` and `-M = [0, -1, -1, 0]`.
+///
+/// Returns `None` if fewer than 16 groups are available.
+fn rs_analysis(bytes: &[u8]) -> Option<(f64, f64, f64, f64, f64)> {
+    let groups = bytes.as_chunks::<4>().0;
+    if groups.len() < 16 {
+        return None;
+    }
+
+    let mut r_m = 0u64;
+    let mut s_m = 0u64;
+    let mut r_neg_m = 0u64;
+    let mut s_neg_m = 0u64;
+
+    for &g in groups {
+        let base = rs_discrim(g);
+        let fp = rs_discrim([g[0], rs_flip_pos(g[1]), rs_flip_pos(g[2]), g[3]]);
+        match fp.cmp(&base) {
+            std::cmp::Ordering::Greater => r_m += 1,
+            std::cmp::Ordering::Less => s_m += 1,
+            std::cmp::Ordering::Equal => {}
+        }
+        let fn_ = rs_discrim([g[0], rs_flip_neg(g[1]), rs_flip_neg(g[2]), g[3]]);
+        match fn_.cmp(&base) {
+            std::cmp::Ordering::Greater => r_neg_m += 1,
+            std::cmp::Ordering::Less => s_neg_m += 1,
+            std::cmp::Ordering::Equal => {}
+        }
+    }
+
+    let total = groups.len() as f64;
+    let rm = r_m as f64 / total;
+    let sm = s_m as f64 / total;
+    let rnm = r_neg_m as f64 / total;
+    let snm = s_neg_m as f64 / total;
+    let delta = (rm - rnm).abs() + (sm - snm).abs();
+    Some((rm, sm, rnm, snm, delta))
+}
+
 fn detect_image(bytes: &[u8], limits: Limits) -> Result<DetectionReport, WhisperError> {
     let carrier = ImageCarrier::from_bytes_with_limits(bytes, limits)?;
     let low_bytes = carrier.embeddable_low_bytes();
     let mut findings = Vec::new();
     let mut caveats = vec![
-        "heuristic only: PoV chi-square misses low-fill scattered LSB payloads and can false-positive on noisy or dithered images".to_owned(),
+        "heuristic only: PoV chi-square and RS analysis target LSB replacement; ±1 LSB matching and adaptive S-UNIWARD+STC evade both".to_owned(),
     ];
 
-    let likelihood = match pov_chi_square(&low_bytes) {
+    let mut likelihood = match pov_chi_square(&low_bytes) {
         Some((chi2, df, p)) => {
             findings.push(DetectionFinding {
                 name: "pov_chi_square".to_owned(),
@@ -171,6 +237,21 @@ fn detect_image(bytes: &[u8], limits: Limits) -> Result<DetectionReport, Whisper
             Likelihood::Low
         }
     };
+
+    if let Some((rm, sm, rnm, snm, delta)) = rs_analysis(&low_bytes) {
+        findings.push(DetectionFinding {
+            name: "rs_analysis".to_owned(),
+            score: delta,
+            detail: format!(
+                "R_M={rm:.3}, S_M={sm:.3}, R_-M={rnm:.3}, S_-M={snm:.3}, asymmetry={delta:.3} (thresholds: elevated>={RS_ELEVATED_DELTA_THRESHOLD}, moderate>={RS_MODERATE_DELTA_THRESHOLD})"
+            ),
+        });
+        if delta >= RS_ELEVATED_DELTA_THRESHOLD {
+            likelihood = Likelihood::Elevated;
+        } else if delta >= RS_MODERATE_DELTA_THRESHOLD && likelihood == Likelihood::Low {
+            likelihood = Likelihood::Moderate;
+        }
+    }
 
     let prefix_len = low_bytes.len().min(128);
     let prefix_ratio = lsb_ones_ratio(&low_bytes[..prefix_len]);
@@ -636,4 +717,41 @@ pub fn detect_git_repo(
         findings,
         caveats,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rs_analysis_flags_lsb_replacement_but_not_clean_or_lsb_matching() {
+        // Smooth gradient cover
+        let clean: Vec<u8> = (0..4096usize).map(|i| ((i * 3) / 48 % 256) as u8).collect();
+        let (_, _, _, _, clean_delta) = rs_analysis(&clean).unwrap();
+
+        // Simulate naive LSB replacement (bit = deterministic pseudo-random)
+        let mut lsb_rep = clean.clone();
+        let mut lsb_match = clean.clone();
+        let mut seed = 0x1234_5678u32;
+        for i in 0..clean.len() {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let bit = (seed >> 31) as u8;
+            let coin = ((seed >> 30) & 1) != 0;
+            lsb_rep[i] = (lsb_rep[i] & !1) | bit;
+            lsb_match[i] = crate::lsb::lsb_match_u8(lsb_match[i], bit, coin);
+        }
+
+        let (_, _, _, _, rep_delta) = rs_analysis(&lsb_rep).unwrap();
+        let (_, _, _, _, match_delta) = rs_analysis(&lsb_match).unwrap();
+
+        assert!(
+            rep_delta > clean_delta + RS_MODERATE_DELTA_THRESHOLD,
+            "RS should flag LSB replacement (clean={clean_delta:.4}, rep={rep_delta:.4})"
+        );
+        assert!(
+            match_delta < rep_delta * 0.5,
+            "LSB matching should have far lower RS asymmetry than replacement (match={match_delta:.4}, rep={rep_delta:.4})"
+        );
+    }
 }

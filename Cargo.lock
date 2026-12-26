@@ -3819,6 +3819,7 @@ dependencies = [
  "ratatui",
  "rayon",
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

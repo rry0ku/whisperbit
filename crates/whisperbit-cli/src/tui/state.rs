@@ -45,6 +45,7 @@ pub enum FieldId {
     Output,
     Branch,
     Format,
+    Adaptive,
     PdfMethod,
     Overwrite,
     Passphrase,
@@ -65,6 +66,7 @@ impl FieldId {
             (Tab::Extract, FieldId::Output) => "Output file",
             (_, FieldId::Branch) => "Git branch (optional)",
             (_, FieldId::Format) => "Format",
+            (_, FieldId::Adaptive) => "Adaptive (S-UNIWARD+STC)",
             (_, FieldId::PdfMethod) => "PDF method",
             (_, FieldId::Overwrite) => "Overwrite existing",
             (_, FieldId::Passphrase) => "Passphrase",
@@ -140,6 +142,9 @@ impl FieldId {
             (_, FieldId::Format) => {
                 "Keep 'auto' for normal files. Switch to 'qr' only for QR code images."
             }
+            (_, FieldId::Adaptive) => {
+                "PNG/BMP only: concentrates ±1 changes in noisy textures using S-UNIWARD + STC (half capacity)."
+            }
             (_, FieldId::PdfMethod) => {
                 "Used only for PDFs: metadata, invisible-text, or word-spacing."
             }
@@ -178,6 +183,7 @@ pub fn fields_for_tab(tab: Tab) -> &'static [FieldId] {
             FieldId::Output,
             FieldId::Branch,
             FieldId::Format,
+            FieldId::Adaptive,
             FieldId::PdfMethod,
             FieldId::Overwrite,
             FieldId::Passphrase,
@@ -189,6 +195,7 @@ pub fn fields_for_tab(tab: Tab) -> &'static [FieldId] {
             FieldId::Output,
             FieldId::Branch,
             FieldId::Format,
+            FieldId::Adaptive,
             FieldId::PdfMethod,
             FieldId::Overwrite,
             FieldId::Passphrase,
@@ -199,6 +206,7 @@ pub fn fields_for_tab(tab: Tab) -> &'static [FieldId] {
             FieldId::Payload,
             FieldId::Branch,
             FieldId::Format,
+            FieldId::Adaptive,
             FieldId::PdfMethod,
             FieldId::RunButton,
         ],
@@ -421,6 +429,7 @@ pub struct App {
     pub capacity_form: TabForm,
     pub detect_form: TabForm,
     pub format: FormatChoice,
+    pub adaptive: bool,
     pub pdf_method: PdfMethodChoice,
     pub overwrite: bool,
     pub passphrase: Zeroizing<String>,
@@ -451,6 +460,7 @@ impl App {
             capacity_form: TabForm::default(),
             detect_form: TabForm::default(),
             format: FormatChoice::Auto,
+            adaptive: false,
             pdf_method: PdfMethodChoice::Metadata,
             overwrite: false,
             passphrase: Zeroizing::new(String::new()),
@@ -655,6 +665,7 @@ impl App {
                     branch,
                     pdf_method: self.pdf_method,
                     format: self.format,
+                    adaptive: self.adaptive,
                     force: self.overwrite,
                     passphrase: Passphrase::from_zeroizing(pw),
                 }
@@ -682,6 +693,7 @@ impl App {
                     branch,
                     pdf_method: self.pdf_method,
                     format: self.format,
+                    adaptive: self.adaptive,
                     force: self.overwrite,
                     passphrase: Passphrase::from_zeroizing(pw),
                 }
@@ -698,6 +710,7 @@ impl App {
                     branch,
                     pdf_method: self.pdf_method,
                     format: self.format,
+                    adaptive: self.adaptive,
                 }
             }
             Tab::Detect => {
@@ -932,6 +945,14 @@ impl App {
                     KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right | KeyCode::Enter
                 ) {
                     self.format = self.format.next();
+                }
+            }
+            FieldId::Adaptive => {
+                if matches!(
+                    key.code,
+                    KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right | KeyCode::Enter
+                ) {
+                    self.adaptive = !self.adaptive;
                 }
             }
             FieldId::PdfMethod => match key.code {
@@ -1207,6 +1228,7 @@ mod tests {
             branch: None,
             pdf_method: PdfMethodChoice::Metadata,
             format: FormatChoice::Auto,
+            adaptive: false,
         });
         let outcome = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         assert!(outcome.title.contains("Capacity checked"));

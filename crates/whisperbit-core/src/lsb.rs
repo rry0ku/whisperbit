@@ -168,6 +168,70 @@ pub fn bits_to_bytes(bits: &[u8]) -> Result<Vec<u8>, WhisperError> {
     Ok(out)
 }
 
+/// LSB matching (±1) for unsigned 8-bit samples.
+///
+/// When `(val & 1) != (bit & 1)`, randomly adds or subtracts 1 (clamped at
+/// `0` and `255`), avoiding the Pairs-of-Values artifacts created by simple
+/// LSB replacement. Extraction still reads only bit 0.
+#[inline]
+pub fn lsb_match_u8(val: u8, bit: u8, coin: bool) -> u8 {
+    if (val & 1) == (bit & 1) {
+        val
+    } else if val == 0 {
+        1
+    } else if val == u8::MAX {
+        u8::MAX - 1
+    } else if coin {
+        val + 1
+    } else {
+        val - 1
+    }
+}
+
+/// LSB matching (±1) for unsigned 16-bit samples.
+#[inline]
+pub fn lsb_match_u16(val: u16, bit: u8, coin: bool) -> u16 {
+    if (val & 1) == u16::from(bit & 1) {
+        val
+    } else if val == 0 {
+        1
+    } else if val == u16::MAX {
+        u16::MAX - 1
+    } else if coin {
+        val + 1
+    } else {
+        val - 1
+    }
+}
+
+/// LSB matching (±1) for signed integer PCM samples clamped to `min_val..=max_val`.
+#[inline]
+pub fn lsb_match_i32(val: i32, bit: u8, min_val: i32, max_val: i32, coin: bool) -> i32 {
+    if (val & 1) == i32::from(bit & 1) {
+        val
+    } else if val <= min_val {
+        val.saturating_add(1)
+    } else if val >= max_val {
+        val.saturating_sub(1)
+    } else if coin {
+        val.saturating_add(1)
+    } else {
+        val.saturating_sub(1)
+    }
+}
+
+/// Emit a warning if payload + overhead exceeds 5% of raw carrier capacity.
+pub fn fill_ratio_warning(required_bytes: usize, raw_bytes: usize) -> Option<String> {
+    if raw_bytes > 0 && required_bytes.saturating_mul(20) > raw_bytes {
+        let pct = required_bytes.saturating_mul(100) / raw_bytes;
+        Some(format!(
+            "fill ratio is ~{pct}% of capacity (> 5%); larger payloads are significantly easier for steganalysis tools to detect"
+        ))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

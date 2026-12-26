@@ -1,9 +1,9 @@
 # Audio Formats (`wav`, `flac`, `mp3`)
 
 ## Theory & Sample Preservation
-- Embeds 1 bit per interleaved signed integer PCM sample (bit 0 only: `(s & !1) | bit`), reusing the same pinned `u32` hybrid sparse/dense `ScatterIter` as PNG/BMP.
-- Modifying bit 0 in two's complement never overflows any signed integer depth `b >= 2`.
-- Tests verify every output sample differs from the cover **only in bit 0**, with identical sample count, sample rate, channel count, and bit depth.
+- Embeds 1 bit per interleaved signed integer PCM sample using **±1 LSB matching** (clamped to the sample depth's signed min/max) and the same pinned `u32` hybrid sparse/dense `ScatterIter` as PNG/BMP.
+- Extraction still reads only bit 0 (100% compatible with existing golden fixtures), while eliminating Pairs-of-Values artifacts created by simple LSB replacement.
+- Tests verify every output sample differs from the cover by **at most ±1**, with identical sample count, sample rate, channel count, and bit depth.
 - **WAV (`hound 3.5.1`):** integer PCM `8`, `16`, `24`, `32`-bit. IEEE float WAVs are rejected. For `WAVE_FORMAT_EXTENSIBLE`, non-PCM subformats and mismatched `valid_bits_per_sample != container_bits` are rejected; non-default `channel_mask` values emit a warning because `hound` writes the default mask.
 - **FLAC (`claxon 0.4.3` + `flacenc 0.5.1`):** enforces `8..=24` bits/sample and `1..=8` channels. Outputs are verified with the reference `flac -t` CLI in CI.
 
