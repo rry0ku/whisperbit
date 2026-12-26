@@ -185,9 +185,12 @@ fn render_form(frame: &mut Frame, app: &App, area: Rect) {
             text_field => {
                 let value = app.field_text(text_field);
                 let hint = if text_field.is_path_field() && is_focused {
-                    " (F2 browse)"
+                    match app.external_finder {
+                        Some(ext) => format!(" (F2 {} | F3 dir)", ext.display_name()),
+                        None => " (F2 browse)".to_owned(),
+                    }
                 } else {
-                    ""
+                    String::new()
                 };
                 let label = format!("{prefix}{}: ", text_field.label(app.tab));
                 if is_focused && app.modal.is_none() {
@@ -223,13 +226,28 @@ fn render_result(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(block, area);
 
     let lines: Vec<Line> = match &app.result {
-        ResultState::Idle => vec![
-            Line::from("Ready. No job has run yet."),
-            Line::from(""),
-            Line::from("Fill the fields on the left and press Ctrl+R or select the Run button."),
-            Line::from("Press F2 on any path field to open the file picker."),
-            Line::from("Press F1 for help and all keybindings."),
-        ],
+        ResultState::Idle => {
+            let browse_line = match app.external_finder {
+                Some(ext) => format!(
+                    "3. On any path field: F2 opens {}, F3 opens built-in dir browser.",
+                    ext.display_name()
+                ),
+                None => {
+                    "3. On any path field: F2 opens the built-in fuzzy file browser.".to_owned()
+                }
+            };
+            vec![
+                Line::from("Ready. No job has run yet."),
+                Line::from(""),
+                Line::from("Quick navigation:"),
+                Line::from("1. Switch tabs with Alt+1..4 (Embed, Extract, Capacity, Detect)."),
+                Line::from("2. Move between fields with Tab, Shift+Tab, or Up/Down arrows."),
+                Line::from(browse_line),
+                Line::from("4. Toggle options with Space or Left/Right arrows."),
+                Line::from("5. Press Ctrl+R or select the Run button to execute."),
+                Line::from("6. Press F1 anytime for full keybindings."),
+            ]
+        }
         ResultState::Running { label, tick } => {
             let spin = SPINNER[*tick % SPINNER.len()];
             vec![
@@ -294,7 +312,9 @@ fn render_result(frame: &mut Frame, app: &App, area: Rect) {
 
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hints = if app.modal.is_some() {
-        " Up/Down Move | Enter Open/Select | Backspace Parent | Space Pick Dir | Esc Close "
+        " Enter/Right Open | Left Up | Type Filter | ~ Home | Space Pick Dir | Ctrl+A Hidden | Esc Close "
+    } else if app.external_finder.is_some() {
+        " Tab/Arrows Move | F2 Fuzzy | F3 Dir | Ctrl+R Run | Alt+1..4 Tab | F1 Help | Ctrl+Q Quit "
     } else {
         " Tab/Arrows Move | F2 Browse | Ctrl+R Run | Alt+1..4 Tab | PgUp/PgDn Scroll | F1 Help | Ctrl+Q Quit "
     };
@@ -322,7 +342,7 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 }
 
 fn render_file_picker(frame: &mut Frame, area: Rect, picker: &crate::tui::state::FilePicker) {
-    let popup = centered_rect(76, 72, area);
+    let popup = centered_rect(78, 76, area);
     frame.render_widget(Clear, popup);
 
     let title = format!(" Browse: {} ", picker.current_dir.display());
@@ -330,21 +350,39 @@ fn render_file_picker(frame: &mut Frame, area: Rect, picker: &crate::tui::state:
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(inner);
+
+    let hidden_label = if picker.show_hidden { "on" } else { "off" };
+    let filter_text = if picker.filter.is_empty() {
+        format!("Filter: (type to fuzzy-filter)  [hidden: {hidden_label}]")
+    } else {
+        format!("Filter: {}  [hidden: {hidden_label}]", picker.filter)
+    };
+    frame.render_widget(
+        Paragraph::new(filter_text).style(Style::default().add_modifier(Modifier::BOLD)),
+        sections[0],
+    );
+
     if let Some(err) = &picker.error {
         let p = Paragraph::new(format!("[ERR] {err}")).style(Style::default().fg(Color::Red));
-        frame.render_widget(p, inner);
+        frame.render_widget(p, sections[1]);
         return;
     }
 
     if picker.entries.is_empty() {
-        let p = Paragraph::new(
-            "Directory is empty. Press Space to pick this directory or Backspace to go up.",
-        );
-        frame.render_widget(p, inner);
+        let msg = if picker.filter.is_empty() {
+            "Directory is empty. Press Space to pick this directory or Left/Backspace to go up."
+        } else {
+            "No matching files or directories. Press Esc or Backspace to clear filter."
+        };
+        frame.render_widget(Paragraph::new(msg).wrap(Wrap { trim: false }), sections[1]);
         return;
     }
 
-    let visible_height = usize::from(inner.height);
+    let visible_height = usize::from(sections[1].height);
     let start = if picker.selected >= visible_height {
         picker.selected + 1 - visible_height
     } else {
@@ -358,7 +396,9 @@ fn render_file_picker(frame: &mut Frame, area: Rect, picker: &crate::tui::state:
         .skip(start)
         .take(visible_height)
         .map(|(i, e)| {
-            let line = if e.is_dir {
+            let line = if e.is_parent {
+                "[UP]   ../ (parent directory)".to_owned()
+            } else if e.is_dir {
                 format!("[DIR]  {}/", e.name)
             } else {
                 format!("[FILE] {} ({} B)", e.name, e.size)
@@ -375,11 +415,11 @@ fn render_file_picker(frame: &mut Frame, area: Rect, picker: &crate::tui::state:
         .collect();
 
     let list = List::new(items);
-    frame.render_widget(list, inner);
+    frame.render_widget(list, sections[1]);
 }
 
 fn render_help_modal(frame: &mut Frame, area: Rect) {
-    let popup = centered_rect(70, 68, area);
+    let popup = centered_rect(76, 78, area);
     frame.render_widget(Clear, popup);
 
     let block = Block::default()
@@ -393,24 +433,35 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
             "Navigation",
             Style::default().add_modifier(Modifier::BOLD),
         )),
-        Line::from("  Alt+1..4          Switch tab (Embed, Extract, Capacity, Detect)"),
-        Line::from("  Tab / Shift+Tab   Move focus between fields"),
-        Line::from("  Up / Down         Move focus between fields"),
-        Line::from("  PageUp / PageDown Scroll the results pane"),
+        Line::from("  Alt+1..4            Switch tab (Embed, Extract, Capacity, Detect)"),
+        Line::from("  Tab / Shift+Tab     Move focus between fields"),
+        Line::from("  Up / Down           Move focus between fields"),
+        Line::from("  PageUp / PageDown   Scroll the results pane"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "File & Directory Browsing",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from("  F2 or Ctrl+O        Fuzzy-find (uses fzf or sk if installed, else built-in)"),
+        Line::from("  F3                  Always open the built-in directory browser"),
+        Line::from("  Enter / Right       Open directory (or ../ to go up) / select file"),
+        Line::from("  Left / Backspace    Go to parent directory (Backspace edits filter first)"),
+        Line::from("  Type any text       Live fuzzy-filter entries in current directory"),
+        Line::from("  ~ or Ctrl+H         Jump to home directory"),
+        Line::from("  Space or Ctrl+D     Pick current directory (useful for Git repos)"),
+        Line::from("  Ctrl+A              Toggle hidden dotfiles"),
         Line::from(""),
         Line::from(Span::styled(
             "Actions",
             Style::default().add_modifier(Modifier::BOLD),
         )),
-        Line::from("  F2 or Ctrl+O      Open file browser on path fields"),
-        Line::from("  Space / Left/Right Toggle format, PDF method, or overwrite"),
-        Line::from("  Ctrl+R            Run the active tab"),
-        Line::from("  F1                Toggle this help screen"),
-        Line::from("  Ctrl+Q / Ctrl+C   Clear passphrases and quit"),
+        Line::from("  Space / Left/Right  Toggle format, PDF method, or overwrite"),
+        Line::from("  Ctrl+R              Run the active tab"),
+        Line::from("  F1                  Toggle this help screen"),
+        Line::from("  Ctrl+Q / Ctrl+C     Clear passphrases and quit"),
         Line::from(""),
         Line::from("Security note: passphrases are never echoed and are zeroized"),
         Line::from("in memory when submitted, when switching tabs, or on exit."),
-        Line::from(""),
         Line::from("Press Esc or F1 to close."),
     ];
 
@@ -469,14 +520,18 @@ mod tests {
 
             app.modal = Some(Modal::Help);
             terminal.draw(|f| render(f, &app)).unwrap();
-            assert!(buffer_text(&terminal).contains("Keybindings"));
+            let help_txt = buffer_text(&terminal);
+            assert!(help_txt.contains("Keybindings"));
+            assert!(help_txt.contains("Browsing"));
 
             app.modal = Some(Modal::FilePicker(crate::tui::state::FilePicker::open(
                 FieldId::Carrier,
                 std::path::PathBuf::from("."),
             )));
             terminal.draw(|f| render(f, &app)).unwrap();
-            assert!(buffer_text(&terminal).contains("Browse:"));
+            let picker_txt = buffer_text(&terminal);
+            assert!(picker_txt.contains("Browse:"));
+            assert!(picker_txt.contains("Filter:"));
         }
     }
 }

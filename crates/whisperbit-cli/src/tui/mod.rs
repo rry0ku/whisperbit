@@ -1,3 +1,4 @@
+mod finder;
 mod ops;
 mod state;
 mod ui;
@@ -30,6 +31,20 @@ pub fn run() -> anyhow::Result<()> {
             && key.kind == KeyEventKind::Press
         {
             app.handle_key(key);
+        }
+
+        if let Some(target) = app.pending_external_browse.take()
+            && let Some(ext) = app.external_finder
+        {
+            let start_dir = app.browse_start_dir(target);
+            ratatui::restore();
+            let result = finder::run_external_finder(ext, &start_dir);
+            terminal = ratatui::init();
+            match result {
+                Ok(Some(path)) => app.apply_picked_path(target, &path.to_string_lossy()),
+                Ok(None) => {}
+                Err(_) => app.open_file_picker(target),
+            }
         }
     }
 

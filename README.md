@@ -115,7 +115,8 @@ The interface has four tabs (`Embed`, `Extract`, `Capacity`, `Detect`), a built-
 | --- | --- |
 | `Alt+1` to `Alt+4` | Switch tabs (`Embed`, `Extract`, `Capacity`, `Detect`) |
 | `Tab` / `Shift+Tab` / `Up` / `Down` | Move focus between fields |
-| `F2` or `Ctrl+O` | Open the file browser on any path field (`Space` picks a directory for Git repos) |
+| `F2` or `Ctrl+O` | Open fuzzy file finder on any path field (uses `fzf` or `sk` if installed, else built-in browser) |
+| `F3` | Always open the built-in directory browser (`Enter`/`Right` open, `Left` parent, type to filter, `~` home, `Space` pick dir, `Ctrl+A` hidden) |
 | `Space` / `Left` / `Right` | Toggle format, PDF method, or overwrite option |
 | `Ctrl+R` | Run the active tab |
 | `PageUp` / `PageDown` | Scroll the results pane |

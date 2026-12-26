@@ -5,6 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use whisperbit_core::Passphrase;
 use zeroize::Zeroizing;
 
+use crate::tui::finder::{ExternalFinder, detect_external_finder};
 use crate::tui::ops::{FormatChoice, JobRequest, JobResult, PdfMethodChoice, spawn_job};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +155,7 @@ pub struct PickerEntry {
     pub path: PathBuf,
     pub name: String,
     pub is_dir: bool,
+    pub is_parent: bool,
     pub size: u64,
 }
 
@@ -161,9 +163,37 @@ pub struct PickerEntry {
 pub struct FilePicker {
     pub target: FieldId,
     pub current_dir: PathBuf,
+    pub filter: String,
+    pub show_hidden: bool,
+    pub all_entries: Vec<PickerEntry>,
     pub entries: Vec<PickerEntry>,
     pub selected: usize,
     pub error: Option<String>,
+}
+
+fn fuzzy_match(query: &str, candidate: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let mut chars = candidate
+        .to_lowercase()
+        .chars()
+        .collect::<Vec<_>>()
+        .into_iter();
+    for qc in q.chars() {
+        if !chars.any(|cc| cc == qc) {
+            return false;
+        }
+    }
+    true
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
 }
 
 impl FilePicker {
@@ -180,6 +210,9 @@ impl FilePicker {
         let mut picker = Self {
             target,
             current_dir: dir,
+            filter: String::new(),
+            show_hidden: false,
+            all_entries: Vec::new(),
             entries: Vec::new(),
             selected: 0,
             error: None,
@@ -189,6 +222,7 @@ impl FilePicker {
     }
 
     pub fn reload(&mut self) {
+        self.all_entries.clear();
         self.entries.clear();
         self.selected = 0;
         self.error = None;
@@ -206,6 +240,9 @@ impl FilePicker {
         for item in read_dir.flatten() {
             let path = item.path();
             let name = item.file_name().to_string_lossy().into_owned();
+            if !self.show_hidden && name.starts_with('.') {
+                continue;
+            }
             let meta = item.metadata().ok();
             let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
             let size = meta.map_or(0, |m| m.len());
@@ -213,6 +250,7 @@ impl FilePicker {
                 path,
                 name,
                 is_dir,
+                is_parent: false,
                 size,
             };
             if is_dir {
@@ -223,8 +261,30 @@ impl FilePicker {
         }
         dirs.sort_by_key(|a| a.name.to_lowercase());
         files.sort_by_key(|a| a.name.to_lowercase());
-        self.entries.extend(dirs);
-        self.entries.extend(files);
+        self.all_entries.extend(dirs);
+        self.all_entries.extend(files);
+        self.apply_filter();
+    }
+
+    pub fn apply_filter(&mut self) {
+        self.entries.clear();
+        if self.filter.trim().is_empty()
+            && let Some(parent) = self.current_dir.parent().map(Path::to_path_buf)
+        {
+            self.entries.push(PickerEntry {
+                path: parent,
+                name: "..".to_owned(),
+                is_dir: true,
+                is_parent: true,
+                size: 0,
+            });
+        }
+        for entry in &self.all_entries {
+            if fuzzy_match(&self.filter, &entry.name) {
+                self.entries.push(entry.clone());
+            }
+        }
+        self.selected = 0;
     }
 
     pub fn move_up(&mut self) {
@@ -242,8 +302,22 @@ impl FilePicker {
     pub fn go_parent(&mut self) {
         if let Some(parent) = self.current_dir.parent().map(Path::to_path_buf) {
             self.current_dir = parent;
+            self.filter.clear();
             self.reload();
         }
+    }
+
+    pub fn go_home(&mut self) {
+        if let Some(home) = home_dir() {
+            self.current_dir = home;
+            self.filter.clear();
+            self.reload();
+        }
+    }
+
+    pub fn toggle_hidden(&mut self) {
+        self.show_hidden = !self.show_hidden;
+        self.reload();
     }
 }
 
@@ -272,6 +346,8 @@ pub struct App {
     pub result_scroll: usize,
     pub modal: Option<Modal>,
     pub active_job: Option<Receiver<JobResult>>,
+    pub external_finder: Option<ExternalFinder>,
+    pub pending_external_browse: Option<FieldId>,
 }
 
 impl Default for App {
@@ -299,6 +375,8 @@ impl App {
             result_scroll: 0,
             modal: None,
             active_job: None,
+            external_finder: detect_external_finder(),
+            pending_external_browse: None,
         }
     }
 
@@ -352,9 +430,9 @@ impl App {
         }
     }
 
-    pub fn open_file_picker(&mut self, target: FieldId) {
+    pub fn browse_start_dir(&self, target: FieldId) -> PathBuf {
         let existing = self.field_text(target).trim();
-        let start = if !existing.is_empty() {
+        let candidate = if !existing.is_empty() {
             let p = PathBuf::from(existing.split(',').next_back().unwrap_or(existing).trim());
             if p.exists() {
                 p
@@ -364,6 +442,19 @@ impl App {
         } else {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
         };
+        if candidate.is_dir() {
+            candidate
+        } else {
+            candidate
+                .parent()
+                .map(Path::to_path_buf)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| PathBuf::from("."))
+        }
+    }
+
+    pub fn open_file_picker(&mut self, target: FieldId) {
+        let start = self.browse_start_dir(target);
         self.modal = Some(Modal::FilePicker(FilePicker::open(target, start)));
     }
 
@@ -547,7 +638,13 @@ impl App {
                     }
                 }
                 Modal::FilePicker(mut picker) => match key.code {
-                    KeyCode::Esc => {}
+                    KeyCode::Esc => {
+                        if !picker.filter.is_empty() {
+                            picker.filter.clear();
+                            picker.apply_filter();
+                            self.modal = Some(Modal::FilePicker(picker));
+                        }
+                    }
                     KeyCode::Up => {
                         picker.move_up();
                         self.modal = Some(Modal::FilePicker(picker));
@@ -556,27 +653,66 @@ impl App {
                         picker.move_down();
                         self.modal = Some(Modal::FilePicker(picker));
                     }
-                    KeyCode::Backspace => {
+                    KeyCode::Left => {
                         picker.go_parent();
                         self.modal = Some(Modal::FilePicker(picker));
                     }
-                    KeyCode::Char(' ') => {
+                    KeyCode::Backspace => {
+                        if !picker.filter.is_empty() {
+                            picker.filter.pop();
+                            picker.apply_filter();
+                        } else {
+                            picker.go_parent();
+                        }
+                        self.modal = Some(Modal::FilePicker(picker));
+                    }
+                    KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        picker.toggle_hidden();
+                        self.modal = Some(Modal::FilePicker(picker));
+                    }
+                    KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        picker.go_home();
+                        self.modal = Some(Modal::FilePicker(picker));
+                    }
+                    KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         let chosen = picker.current_dir.to_string_lossy().into_owned();
                         self.apply_picked_path(picker.target, &chosen);
                     }
-                    KeyCode::Enter => {
+                    KeyCode::Char('~') if picker.filter.is_empty() => {
+                        picker.go_home();
+                        self.modal = Some(Modal::FilePicker(picker));
+                    }
+                    KeyCode::Char(' ') if picker.filter.is_empty() => {
+                        let chosen = picker.current_dir.to_string_lossy().into_owned();
+                        self.apply_picked_path(picker.target, &chosen);
+                    }
+                    KeyCode::Enter | KeyCode::Right => {
                         if let Some(entry) = picker.entries.get(picker.selected).cloned() {
-                            if entry.is_dir {
+                            if entry.is_parent {
+                                picker.go_parent();
+                                self.modal = Some(Modal::FilePicker(picker));
+                            } else if entry.is_dir {
                                 picker.current_dir = entry.path;
+                                picker.filter.clear();
                                 picker.reload();
                                 self.modal = Some(Modal::FilePicker(picker));
-                            } else {
+                            } else if key.code == KeyCode::Enter {
                                 let chosen = entry.path.to_string_lossy().into_owned();
                                 self.apply_picked_path(picker.target, &chosen);
+                            } else {
+                                self.modal = Some(Modal::FilePicker(picker));
                             }
                         } else {
                             self.modal = Some(Modal::FilePicker(picker));
                         }
+                    }
+                    KeyCode::Char(c)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        picker.filter.push(c);
+                        picker.apply_filter();
+                        self.modal = Some(Modal::FilePicker(picker));
                     }
                     _ => {
                         self.modal = Some(Modal::FilePicker(picker));
@@ -621,11 +757,21 @@ impl App {
         let field = self.focused_field();
         let fields_len = self.current_fields().len();
 
-        // File picker shortcut on path fields
+        // File browsing shortcuts on path fields:
+        // F2/Ctrl+O prefers external fuzzy finder (fzf/sk) if installed, else built-in picker.
+        // F3 always opens the built-in directory browser.
         if (key.code == KeyCode::F(2)
             || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o')))
             && field.is_path_field()
         {
+            if self.external_finder.is_some() {
+                self.pending_external_browse = Some(field);
+            } else {
+                self.open_file_picker(field);
+            }
+            return;
+        }
+        if key.code == KeyCode::F(3) && field.is_path_field() {
             self.open_file_picker(field);
             return;
         }
@@ -725,7 +871,7 @@ impl App {
         }
     }
 
-    fn apply_picked_path(&mut self, target: FieldId, chosen: &str) {
+    pub fn apply_picked_path(&mut self, target: FieldId, chosen: &str) {
         let multi = matches!(self.tab, Tab::Capacity | Tab::Detect) && target == FieldId::Carrier;
         if let Some(buf) = self.field_text_mut(target) {
             if multi && !buf.trim().is_empty() {
@@ -834,6 +980,7 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         let file = sub.join("note.txt");
         std::fs::write(&file, b"hello world").unwrap();
+        std::fs::write(sub.join(".hidden"), b"secret").unwrap();
 
         let mut app = App::new();
         app.modal = Some(Modal::FilePicker(FilePicker::open(
@@ -841,11 +988,55 @@ mod tests {
             dir.path().to_path_buf(),
         )));
 
-        // Enter subdir
-        app.handle_key(press(KeyCode::Enter));
+        // Entry 0 is `..` parent directory, entry 1 is `subdir`
+        app.handle_key(press(KeyCode::Down));
+        app.handle_key(press(KeyCode::Right));
         assert!(matches!(app.modal, Some(Modal::FilePicker(_))));
 
-        // Select note.txt
+        // Hidden dotfile is excluded by default; entry 0 is `..`, entry 1 is `note.txt`
+        if let Some(Modal::FilePicker(p)) = &app.modal {
+            assert_eq!(p.current_dir, sub);
+            assert!(p.entries[0].is_parent);
+            assert_eq!(p.entries.len(), 2);
+        } else {
+            panic!("expected FilePicker");
+        }
+
+        // Ctrl+A reveals hidden dotfiles
+        app.handle_key(ctrl('a'));
+        if let Some(Modal::FilePicker(p)) = &app.modal {
+            assert!(p.show_hidden);
+            assert!(p.entries.iter().any(|e| e.name == ".hidden"));
+        } else {
+            panic!("expected FilePicker");
+        }
+
+        // Live fuzzy filtering narrows entries; Esc clears filter before closing modal
+        app.handle_key(press(KeyCode::Char('n')));
+        app.handle_key(press(KeyCode::Char('t')));
+        if let Some(Modal::FilePicker(p)) = &app.modal {
+            assert_eq!(p.entries.len(), 1);
+            assert_eq!(p.entries[0].name, "note.txt");
+        } else {
+            panic!("expected FilePicker");
+        }
+
+        app.handle_key(press(KeyCode::Esc));
+        assert!(matches!(app.modal, Some(Modal::FilePicker(_))));
+
+        // Left navigates back up to parent directory
+        app.handle_key(press(KeyCode::Left));
+        if let Some(Modal::FilePicker(p)) = &app.modal {
+            assert_eq!(p.current_dir, dir.path());
+        } else {
+            panic!("expected FilePicker");
+        }
+
+        // Re-enter subdir and select note.txt
+        app.handle_key(press(KeyCode::Down));
+        app.handle_key(press(KeyCode::Enter));
+        app.handle_key(press(KeyCode::Char('n')));
+        app.handle_key(press(KeyCode::Char('o')));
         app.handle_key(press(KeyCode::Enter));
         assert!(app.modal.is_none());
         assert_eq!(app.carrier_input, file.to_string_lossy());
@@ -858,12 +1049,27 @@ mod tests {
         app.handle_key(press(KeyCode::Char(' ')));
         assert_eq!(app.carrier_input, sub.to_string_lossy());
 
-        // Esc closes without modifying
+        // Esc closes without modifying when filter is empty
         app.carrier_input = "keep.png".to_owned();
         app.modal = Some(Modal::FilePicker(FilePicker::open(FieldId::Carrier, sub)));
         app.handle_key(press(KeyCode::Esc));
         assert!(app.modal.is_none());
         assert_eq!(app.carrier_input, "keep.png");
+    }
+
+    #[test]
+    fn f3_opens_builtin_picker_even_with_external_finder() {
+        let mut app = App::new();
+        app.external_finder = Some(ExternalFinder::Fzf);
+        assert_eq!(app.focused_field(), FieldId::Carrier);
+
+        app.handle_key(press(KeyCode::F(2)));
+        assert_eq!(app.pending_external_browse, Some(FieldId::Carrier));
+        app.pending_external_browse = None;
+
+        app.handle_key(press(KeyCode::F(3)));
+        assert!(app.pending_external_browse.is_none());
+        assert!(matches!(app.modal, Some(Modal::FilePicker(_))));
     }
 
     #[test]
