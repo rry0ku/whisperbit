@@ -112,19 +112,21 @@ whisperbit
 whisperbit tui
 ```
 
-The interface has four tabs (`Embed`, `Extract`, `Capacity`, `Detect`), a built-in file browser, masked passphrase entry that clears from memory after submit or tab switch, and non-blocking background jobs so Argon2id does not freeze the screen.
+The interface has four tabs (`Embed`, `Extract`, `Capacity`, `Detect`), a choice of hiding a **file** or typing a **secret message directly**, auto-suggested output paths, a live capacity and fill-ratio bar, context-aware option hiding per file type, full cursor text editing, mouse support, masked passphrase entry (plus optional `Ctrl+P` preview for recovered text), a built-in fuzzy file browser (`fzf`/`sk` supported), and non-blocking background jobs so Argon2id does not freeze the screen.
 
 | Key | Action |
 | --- | --- |
-| `Alt+1` to `Alt+4` | Switch tabs (`Embed`, `Extract`, `Capacity`, `Detect`) |
-| `Tab` / `Shift+Tab` / `Up` / `Down` | Move focus between fields |
+| `Alt+1` to `Alt+4` | Switch tabs (`Embed`, `Extract`, `Capacity`, `Detect`), or click a tab |
+| `Tab` / `Shift+Tab` / `Up` / `Down` | Move focus between fields, or click a field |
+| `Left` / `Right` / `Home` / `End` | Move cursor inside text fields (`Ctrl+W` deletes word, `Ctrl+U` clears line) |
 | `F2` or `Ctrl+O` | Open fuzzy file finder on any path field (uses `fzf` or `sk` if installed, else built-in browser) |
 | `F3` | Always open the built-in directory browser (`Enter`/`Right` open, `Left` parent, type to filter, `~` home, `Space` pick dir, `Ctrl+A` hidden) |
-| `Space` / `Left` / `Right` | Toggle format, PDF method, or overwrite option |
+| `Space` / `Left` / `Right` | Toggle payload source (`file`/`message`), format, adaptive mode, PDF method, or overwrite option |
+| `Ctrl+P` | Show or hide recovered UTF-8 text preview on Extract (hidden by default) |
 | `Ctrl+R` | Run the active tab |
-| `PageUp` / `PageDown` | Scroll the results pane |
+| `PageUp` / `PageDown` | Scroll the results pane (or mouse wheel) |
 | `F1` | Open help and keybindings |
-| `Ctrl+Q` or `Ctrl+C` | Clear passphrases and quit |
+| `Ctrl+Q` or `Ctrl+C` | Clear secrets and quit |
 
 ## Commands and Flags
 

@@ -1,12 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
 use whisperbit_core::Passphrase;
 use zeroize::Zeroizing;
 
 use crate::tui::finder::{ExternalFinder, detect_external_finder};
-use crate::tui::ops::{FormatChoice, JobRequest, JobResult, PdfMethodChoice, spawn_job};
+use crate::tui::ops::{
+    CoverKind, CoverProbe, FormatChoice, JobRequest, JobResult, PayloadSource, PdfMethodChoice,
+    probe_cover, spawn_job,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -38,9 +42,222 @@ impl Tab {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PayloadMode {
+    #[default]
+    File,
+    Message,
+}
+
+impl PayloadMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            PayloadMode::File => PayloadMode::Message,
+            PayloadMode::Message => PayloadMode::File,
+        }
+    }
+}
+
+/// UTF-8-safe single-line text input with a char-index cursor.
+#[derive(Debug, Clone, Default)]
+pub struct TextInput {
+    buf: String,
+    cursor: usize,
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(idx, _)| idx)
+}
+
+fn delete_word_back_in(s: &mut String, cursor: &mut usize) {
+    if *cursor == 0 {
+        return;
+    }
+    let byte_end = char_to_byte_idx(s, *cursor);
+    let prefix = &s[..byte_end];
+    let chars: Vec<char> = prefix.chars().collect();
+    let mut new_cursor = chars.len();
+    // Skip trailing separators first
+    while new_cursor > 0 && matches!(chars[new_cursor - 1], ' ' | '/' | '\\' | ',') {
+        new_cursor -= 1;
+    }
+    // Delete back to the next separator
+    while new_cursor > 0 && !matches!(chars[new_cursor - 1], ' ' | '/' | '\\' | ',') {
+        new_cursor -= 1;
+    }
+    let byte_start = char_to_byte_idx(s, new_cursor);
+    s.replace_range(byte_start..byte_end, "");
+    *cursor = new_cursor;
+}
+
+impl TextInput {
+    pub fn as_str(&self) -> &str {
+        &self.buf
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    pub fn set(&mut self, value: impl Into<String>) {
+        self.buf = value.into();
+        self.cursor = self.buf.chars().count();
+    }
+
+    pub fn clear(&mut self) {
+        self.buf.clear();
+        self.cursor = 0;
+    }
+
+    pub fn insert_char(&mut self, c: char) {
+        let byte_idx = char_to_byte_idx(&self.buf, self.cursor);
+        self.buf.insert(byte_idx, c);
+        self.cursor += 1;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let end = char_to_byte_idx(&self.buf, self.cursor);
+        let start = char_to_byte_idx(&self.buf, self.cursor - 1);
+        self.buf.replace_range(start..end, "");
+        self.cursor -= 1;
+    }
+
+    pub fn delete(&mut self) {
+        let len = self.buf.chars().count();
+        if self.cursor >= len {
+            return;
+        }
+        let start = char_to_byte_idx(&self.buf, self.cursor);
+        let end = char_to_byte_idx(&self.buf, self.cursor + 1);
+        self.buf.replace_range(start..end, "");
+    }
+
+    pub fn move_left(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    pub fn move_right(&mut self) {
+        let len = self.buf.chars().count();
+        if self.cursor < len {
+            self.cursor += 1;
+        }
+    }
+
+    pub fn move_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub fn move_end(&mut self) {
+        self.cursor = self.buf.chars().count();
+    }
+
+    pub fn delete_word_back(&mut self) {
+        delete_word_back_in(&mut self.buf, &mut self.cursor);
+    }
+}
+
+/// Zeroizing single-line secret input (used for passphrases and inline secret messages).
+#[derive(Clone)]
+pub struct SecretInput {
+    buf: Zeroizing<String>,
+    cursor: usize,
+}
+
+impl Default for SecretInput {
+    fn default() -> Self {
+        Self {
+            buf: Zeroizing::new(String::new()),
+            cursor: 0,
+        }
+    }
+}
+
+impl SecretInput {
+    pub fn as_str(&self) -> &str {
+        self.buf.as_str()
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.buf = Zeroizing::new(String::new());
+        self.cursor = 0;
+    }
+
+    pub fn take(&mut self) -> Zeroizing<String> {
+        self.cursor = 0;
+        std::mem::replace(&mut self.buf, Zeroizing::new(String::new()))
+    }
+
+    pub fn insert_char(&mut self, c: char) {
+        let byte_idx = char_to_byte_idx(self.buf.as_str(), self.cursor);
+        self.buf.insert(byte_idx, c);
+        self.cursor += 1;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let end = char_to_byte_idx(self.buf.as_str(), self.cursor);
+        let start = char_to_byte_idx(self.buf.as_str(), self.cursor - 1);
+        self.buf.replace_range(start..end, "");
+        self.cursor -= 1;
+    }
+
+    pub fn delete(&mut self) {
+        let len = self.buf.chars().count();
+        if self.cursor >= len {
+            return;
+        }
+        let start = char_to_byte_idx(self.buf.as_str(), self.cursor);
+        let end = char_to_byte_idx(self.buf.as_str(), self.cursor + 1);
+        self.buf.replace_range(start..end, "");
+    }
+
+    pub fn move_left(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    pub fn move_right(&mut self) {
+        let len = self.buf.chars().count();
+        if self.cursor < len {
+            self.cursor += 1;
+        }
+    }
+
+    pub fn move_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub fn move_end(&mut self) {
+        self.cursor = self.buf.chars().count();
+    }
+
+    pub fn delete_word_back(&mut self) {
+        delete_word_back_in(&mut self.buf, &mut self.cursor);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldId {
     Carrier,
+    PayloadMode,
     Payload,
     Output,
     Branch,
@@ -54,13 +271,17 @@ pub enum FieldId {
 }
 
 impl FieldId {
-    pub fn label(self, tab: Tab) -> &'static str {
+    pub fn label(self, tab: Tab, payload_mode: PayloadMode) -> &'static str {
         match (tab, self) {
             (Tab::Embed, FieldId::Carrier) => "Cover file / repo",
             (Tab::Extract, FieldId::Carrier) => "Stego file / repo",
             (Tab::Capacity, FieldId::Carrier) => "Files / repos (comma-separated)",
             (Tab::Detect, FieldId::Carrier) => "Files / repos (comma-separated)",
-            (Tab::Embed, FieldId::Payload) => "Payload file",
+            (Tab::Embed, FieldId::PayloadMode) => "Payload source",
+            (Tab::Embed, FieldId::Payload) => match payload_mode {
+                PayloadMode::File => "Payload file",
+                PayloadMode::Message => "Secret message",
+            },
             (Tab::Capacity, FieldId::Payload) => "Payload file (optional)",
             (Tab::Embed, FieldId::Output) => "Output file / new branch",
             (Tab::Extract, FieldId::Output) => "Output file",
@@ -91,15 +312,22 @@ impl FieldId {
         )
     }
 
-    pub fn is_path_field(self) -> bool {
-        matches!(self, FieldId::Carrier | FieldId::Payload | FieldId::Output)
+    pub fn is_path_field(self, payload_mode: PayloadMode) -> bool {
+        match self {
+            FieldId::Carrier | FieldId::Output => true,
+            FieldId::Payload => payload_mode == PayloadMode::File,
+            _ => false,
+        }
     }
 
-    pub fn placeholder(self, tab: Tab) -> &'static str {
+    pub fn placeholder(self, tab: Tab, payload_mode: PayloadMode) -> &'static str {
         match (tab, self) {
             (Tab::Embed, FieldId::Carrier) => "e.g. photo.png, photo.jpg, song.wav, or repo/",
-            (Tab::Embed, FieldId::Payload) => "e.g. secret.txt",
-            (Tab::Embed, FieldId::Output) => "e.g. stego.png (new file) or new-branch",
+            (Tab::Embed, FieldId::Payload) => match payload_mode {
+                PayloadMode::File => "e.g. secret.txt",
+                PayloadMode::Message => "type secret message directly",
+            },
+            (Tab::Embed, FieldId::Output) => "e.g. photo_stego.png (auto-suggested on pick)",
             (Tab::Extract, FieldId::Carrier) => "e.g. stego.png (file with hidden data)",
             (Tab::Extract, FieldId::Output) => "e.g. recovered.txt (where to save secret)",
             (Tab::Capacity, FieldId::Carrier) => "e.g. photo.png, song.wav",
@@ -112,14 +340,20 @@ impl FieldId {
         }
     }
 
-    pub fn hint(self, tab: Tab) -> &'static str {
+    pub fn hint(self, tab: Tab, payload_mode: PayloadMode) -> &'static str {
         match (tab, self) {
             (Tab::Embed, FieldId::Carrier) => {
                 "Pick the normal file (PNG, BMP, JPG, WEBP, WAV, FLAC, MP3, TXT, PDF, QR) or Git repo that will hold your secret."
             }
-            (Tab::Embed, FieldId::Payload) => {
-                "Pick the secret file you want to hide (for a text message, save it in a .txt file first)."
+            (Tab::Embed, FieldId::PayloadMode) => {
+                "Press Space or Left/Right to choose between hiding a file from disk or typing a secret message directly."
             }
+            (Tab::Embed, FieldId::Payload) => match payload_mode {
+                PayloadMode::File => "Pick the secret file you want to hide.",
+                PayloadMode::Message => {
+                    "Type your secret text directly (no file needed). It is zeroized after embedding."
+                }
+            },
             (Tab::Embed, FieldId::Output) => {
                 "Path for the new output file containing your hidden data (or a new branch name for Git)."
             }
@@ -175,47 +409,43 @@ impl FieldId {
     }
 }
 
-pub fn fields_for_tab(tab: Tab) -> &'static [FieldId] {
-    match tab {
-        Tab::Embed => &[
-            FieldId::Carrier,
-            FieldId::Payload,
-            FieldId::Output,
-            FieldId::Branch,
-            FieldId::Format,
-            FieldId::Adaptive,
-            FieldId::PdfMethod,
-            FieldId::Overwrite,
-            FieldId::Passphrase,
-            FieldId::ConfirmPassphrase,
-            FieldId::RunButton,
-        ],
-        Tab::Extract => &[
-            FieldId::Carrier,
-            FieldId::Output,
-            FieldId::Branch,
-            FieldId::Format,
-            FieldId::PdfMethod,
-            FieldId::Overwrite,
-            FieldId::Passphrase,
-            FieldId::RunButton,
-        ],
-        Tab::Capacity => &[
-            FieldId::Carrier,
-            FieldId::Payload,
-            FieldId::Branch,
-            FieldId::Format,
-            FieldId::Adaptive,
-            FieldId::PdfMethod,
-            FieldId::RunButton,
-        ],
-        Tab::Detect => &[
-            FieldId::Carrier,
-            FieldId::Branch,
-            FieldId::Format,
-            FieldId::RunButton,
-        ],
+/// Auto-suggest an output path when a cover file or Git repo is chosen on Embed.
+pub fn suggest_embed_output(cover: &Path) -> Option<String> {
+    if cover.is_dir() {
+        return Some("stego".to_owned());
     }
+    let stem = cover.file_stem()?.to_str()?;
+    let ext = cover.extension().and_then(|e| e.to_str());
+    let file_name = match ext {
+        Some(e) if !e.is_empty() => format!("{stem}_stego.{e}"),
+        _ => format!("{stem}_stego"),
+    };
+    let suggested = match cover.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(file_name),
+        _ => PathBuf::from(file_name),
+    };
+    Some(suggested.to_string_lossy().into_owned())
+}
+
+/// Auto-suggest an output path when a stego file is chosen on Extract.
+pub fn suggest_extract_output(stego: &Path) -> Option<String> {
+    let suggested = match stego.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join("recovered.txt"),
+        _ => PathBuf::from("recovered.txt"),
+    };
+    Some(suggested.to_string_lossy().into_owned())
+}
+
+/// Screen coordinates recorded during rendering for mouse hit-testing.
+#[derive(Debug, Default, Clone)]
+pub struct UiRegions {
+    pub tab_bar: Rect,
+    pub tab_spans: Vec<(u16, u16, Tab)>,
+    pub form_area: Rect,
+    pub field_rows: Vec<(u16, FieldId)>,
+    pub result_area: Rect,
+    pub picker_list: Option<Rect>,
+    pub picker_scroll_offset: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -412,10 +642,20 @@ pub enum Modal {
 
 #[derive(Debug, Default, Clone)]
 pub struct TabForm {
-    pub carrier: String,
-    pub payload: String,
-    pub output: String,
-    pub branch: String,
+    pub carrier: TextInput,
+    pub payload: TextInput,
+    pub output: TextInput,
+    pub branch: TextInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ProbeKey {
+    tab: Option<Tab>,
+    carrier: String,
+    format: Option<FormatChoice>,
+    pdf_method: Option<PdfMethodChoice>,
+    adaptive: bool,
+    branch: String,
 }
 
 pub struct App {
@@ -427,12 +667,22 @@ pub struct App {
     pub extract_form: TabForm,
     pub capacity_form: TabForm,
     pub detect_form: TabForm,
+
+    pub payload_mode: PayloadMode,
+    pub secret_message: SecretInput,
+
     pub format: FormatChoice,
     pub adaptive: bool,
     pub pdf_method: PdfMethodChoice,
     pub overwrite: bool,
-    pub passphrase: Zeroizing<String>,
-    pub confirm_passphrase: Zeroizing<String>,
+    pub passphrase: SecretInput,
+    pub confirm_passphrase: SecretInput,
+
+    pub cover_probe: CoverProbe,
+    last_probe_key: ProbeKey,
+
+    pub extracted_preview: Option<Zeroizing<String>>,
+    pub show_extracted_preview: bool,
 
     pub result: ResultState,
     pub result_scroll: usize,
@@ -458,12 +708,18 @@ impl App {
             extract_form: TabForm::default(),
             capacity_form: TabForm::default(),
             detect_form: TabForm::default(),
+            payload_mode: PayloadMode::File,
+            secret_message: SecretInput::default(),
             format: FormatChoice::Auto,
             adaptive: false,
             pdf_method: PdfMethodChoice::Metadata,
             overwrite: false,
-            passphrase: Zeroizing::new(String::new()),
-            confirm_passphrase: Zeroizing::new(String::new()),
+            passphrase: SecretInput::default(),
+            confirm_passphrase: SecretInput::default(),
+            cover_probe: CoverProbe::default(),
+            last_probe_key: ProbeKey::default(),
+            extracted_preview: None,
+            show_extracted_preview: false,
             result: ResultState::Idle,
             result_scroll: 0,
             modal: None,
@@ -491,26 +747,145 @@ impl App {
         }
     }
 
-    pub fn current_fields(&self) -> &'static [FieldId] {
-        fields_for_tab(self.tab)
+    pub fn refresh_cover_probe(&mut self) {
+        let first_carrier = self
+            .active_form()
+            .carrier
+            .as_str()
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let branch = self.active_form().branch.as_str().trim().to_owned();
+        let key = ProbeKey {
+            tab: Some(self.tab),
+            carrier: first_carrier.clone(),
+            format: Some(self.format),
+            pdf_method: Some(self.pdf_method),
+            adaptive: self.adaptive,
+            branch: branch.clone(),
+        };
+        if key == self.last_probe_key {
+            return;
+        }
+        self.last_probe_key = key;
+
+        if first_carrier.is_empty() {
+            self.cover_probe = CoverProbe::default();
+            return;
+        }
+        let branch_opt = if branch.is_empty() {
+            None
+        } else {
+            Some(branch.as_str())
+        };
+        self.cover_probe = probe_cover(
+            Path::new(&first_carrier),
+            self.format,
+            self.pdf_method,
+            self.adaptive,
+            branch_opt,
+        );
+        let len = self.current_fields().len();
+        if self.focus_idx >= len {
+            self.focus_idx = len.saturating_sub(1);
+        }
+    }
+
+    /// Dynamic field list that hides options irrelevant to the detected cover type.
+    pub fn current_fields(&self) -> Vec<FieldId> {
+        let kind = self.cover_probe.kind;
+        let show_branch = matches!(kind, CoverKind::Unknown | CoverKind::Git);
+        let show_pdf = matches!(kind, CoverKind::Unknown | CoverKind::Pdf);
+        let show_adaptive = matches!(kind, CoverKind::Unknown | CoverKind::ImageLsb);
+
+        let mut out = Vec::with_capacity(12);
+        match self.tab {
+            Tab::Embed => {
+                out.push(FieldId::Carrier);
+                out.push(FieldId::PayloadMode);
+                out.push(FieldId::Payload);
+                out.push(FieldId::Output);
+                if show_branch {
+                    out.push(FieldId::Branch);
+                }
+                out.push(FieldId::Format);
+                if show_adaptive {
+                    out.push(FieldId::Adaptive);
+                }
+                if show_pdf {
+                    out.push(FieldId::PdfMethod);
+                }
+                out.push(FieldId::Overwrite);
+                out.push(FieldId::Passphrase);
+                out.push(FieldId::ConfirmPassphrase);
+                out.push(FieldId::RunButton);
+            }
+            Tab::Extract => {
+                out.push(FieldId::Carrier);
+                out.push(FieldId::Output);
+                if show_branch {
+                    out.push(FieldId::Branch);
+                }
+                out.push(FieldId::Format);
+                if show_pdf {
+                    out.push(FieldId::PdfMethod);
+                }
+                out.push(FieldId::Overwrite);
+                out.push(FieldId::Passphrase);
+                out.push(FieldId::RunButton);
+            }
+            Tab::Capacity => {
+                out.push(FieldId::Carrier);
+                out.push(FieldId::Payload);
+                if show_branch {
+                    out.push(FieldId::Branch);
+                }
+                out.push(FieldId::Format);
+                if show_adaptive {
+                    out.push(FieldId::Adaptive);
+                }
+                if show_pdf {
+                    out.push(FieldId::PdfMethod);
+                }
+                out.push(FieldId::RunButton);
+            }
+            Tab::Detect => {
+                out.push(FieldId::Carrier);
+                if show_branch {
+                    out.push(FieldId::Branch);
+                }
+                out.push(FieldId::Format);
+                out.push(FieldId::RunButton);
+            }
+        }
+        out
     }
 
     pub fn focused_field(&self) -> FieldId {
         let fields = self.current_fields();
-        fields.get(self.focus_idx).copied().unwrap_or(fields[0])
+        fields
+            .get(self.focus_idx)
+            .copied()
+            .unwrap_or(FieldId::Carrier)
     }
 
     pub fn switch_tab(&mut self, tab: Tab) {
         if self.tab != tab {
-            self.clear_passphrases();
+            self.clear_secrets();
             self.tab = tab;
             self.focus_idx = 0;
+            self.refresh_cover_probe();
         }
     }
 
-    pub fn clear_passphrases(&mut self) {
-        self.passphrase = Zeroizing::new(String::new());
-        self.confirm_passphrase = Zeroizing::new(String::new());
+    pub fn clear_secrets(&mut self) {
+        self.passphrase.clear();
+        self.confirm_passphrase.clear();
+        self.secret_message.clear();
+        self.extracted_preview = None;
+        self.show_extracted_preview = false;
     }
 
     pub fn is_busy(&self) -> bool {
@@ -519,25 +894,59 @@ impl App {
 
     pub fn field_text(&self, field: FieldId) -> &str {
         match field {
-            FieldId::Carrier => &self.active_form().carrier,
-            FieldId::Payload => &self.active_form().payload,
-            FieldId::Output => &self.active_form().output,
-            FieldId::Branch => &self.active_form().branch,
+            FieldId::Carrier => self.active_form().carrier.as_str(),
+            FieldId::Payload => {
+                if self.tab == Tab::Embed && self.payload_mode == PayloadMode::Message {
+                    self.secret_message.as_str()
+                } else {
+                    self.active_form().payload.as_str()
+                }
+            }
+            FieldId::Output => self.active_form().output.as_str(),
+            FieldId::Branch => self.active_form().branch.as_str(),
             FieldId::Passphrase => self.passphrase.as_str(),
             FieldId::ConfirmPassphrase => self.confirm_passphrase.as_str(),
             _ => "",
         }
     }
 
-    fn field_text_mut(&mut self, field: FieldId) -> Option<&mut String> {
+    pub fn field_cursor(&self, field: FieldId) -> usize {
         match field {
-            FieldId::Carrier => Some(&mut self.active_form_mut().carrier),
-            FieldId::Payload => Some(&mut self.active_form_mut().payload),
-            FieldId::Output => Some(&mut self.active_form_mut().output),
-            FieldId::Branch => Some(&mut self.active_form_mut().branch),
-            FieldId::Passphrase => Some(&mut *self.passphrase),
-            FieldId::ConfirmPassphrase => Some(&mut *self.confirm_passphrase),
-            _ => None,
+            FieldId::Carrier => self.active_form().carrier.cursor(),
+            FieldId::Payload => {
+                if self.tab == Tab::Embed && self.payload_mode == PayloadMode::Message {
+                    self.secret_message.cursor()
+                } else {
+                    self.active_form().payload.cursor()
+                }
+            }
+            FieldId::Output => self.active_form().output.cursor(),
+            FieldId::Branch => self.active_form().branch.cursor(),
+            FieldId::Passphrase => self.passphrase.cursor(),
+            FieldId::ConfirmPassphrase => self.confirm_passphrase.cursor(),
+            _ => 0,
+        }
+    }
+
+    /// Return `(payload_bytes, fits_opt)` for the live capacity preview bar on Embed.
+    pub fn embed_payload_size_hint(&self) -> Option<usize> {
+        if self.tab != Tab::Embed {
+            return None;
+        }
+        match self.payload_mode {
+            PayloadMode::Message => {
+                let len = self.secret_message.as_str().len();
+                if len > 0 { Some(len) } else { None }
+            }
+            PayloadMode::File => {
+                let p = self.embed_form.payload.as_str().trim();
+                if p.is_empty() {
+                    return None;
+                }
+                std::fs::metadata(p)
+                    .ok()
+                    .and_then(|m| usize::try_from(m.len()).ok())
+            }
         }
     }
 
@@ -583,10 +992,18 @@ impl App {
         match rx.try_recv() {
             Ok(Ok(outcome)) => {
                 if let Some((stego_path, branch_opt)) = outcome.embed_output_hint {
-                    self.extract_form.carrier = stego_path.to_string_lossy().into_owned();
-                    self.extract_form.branch = branch_opt.unwrap_or_default();
-                    self.extract_form.output.clear();
+                    self.extract_form
+                        .carrier
+                        .set(stego_path.to_string_lossy().into_owned());
+                    self.extract_form.branch.set(branch_opt.unwrap_or_default());
+                    if let Some(suggested) = suggest_extract_output(&stego_path) {
+                        self.extract_form.output.set(suggested);
+                    } else {
+                        self.extract_form.output.clear();
+                    }
                 }
+                self.extracted_preview = outcome.extracted_text_preview;
+                self.show_extracted_preview = false;
                 self.result = ResultState::Done {
                     is_error: false,
                     title: outcome.title,
@@ -597,6 +1014,8 @@ impl App {
                 self.active_job = None;
             }
             Ok(Err(err)) => {
+                self.extracted_preview = None;
+                self.show_extracted_preview = false;
                 self.result = ResultState::Done {
                     is_error: true,
                     title: "Operation failed".to_owned(),
@@ -608,6 +1027,8 @@ impl App {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.extracted_preview = None;
+                self.show_extracted_preview = false;
                 self.result = ResultState::Done {
                     is_error: true,
                     title: "Operation failed".to_owned(),
@@ -620,6 +1041,8 @@ impl App {
     }
 
     pub fn set_error(&mut self, msg: impl Into<String>) {
+        self.extracted_preview = None;
+        self.show_extracted_preview = false;
         self.result = ResultState::Done {
             is_error: true,
             title: "Check inputs".to_owned(),
@@ -633,20 +1056,35 @@ impl App {
         if self.is_busy() {
             return;
         }
-        let branch = non_empty_opt(&self.active_form().branch);
+        self.extracted_preview = None;
+        self.show_extracted_preview = false;
+        let branch = non_empty_opt(self.active_form().branch.as_str());
         let req = match self.tab {
             Tab::Embed => {
-                let carrier = self.embed_form.carrier.trim();
-                let payload = self.embed_form.payload.trim();
-                let out = self.embed_form.output.trim();
+                let carrier = self.embed_form.carrier.as_str().trim();
+                let out = self.embed_form.output.as_str().trim();
                 if carrier.is_empty() {
                     self.set_error("Cover file or Git repository path is required.");
                     return;
                 }
-                if payload.is_empty() {
-                    self.set_error("Payload file path is required.");
-                    return;
-                }
+                let payload_source = match self.payload_mode {
+                    PayloadMode::File => {
+                        let p = self.embed_form.payload.as_str().trim();
+                        if p.is_empty() {
+                            self.set_error("Payload file path is required.");
+                            return;
+                        }
+                        PayloadSource::File(PathBuf::from(p))
+                    }
+                    PayloadMode::Message => {
+                        if self.secret_message.is_empty() {
+                            self.set_error("Type a secret message to hide (or switch Payload source to 'file').");
+                            return;
+                        }
+                        let raw = self.secret_message.take();
+                        PayloadSource::Inline(Zeroizing::new(raw.as_bytes().to_vec()))
+                    }
+                };
                 if out.is_empty() {
                     self.set_error("Output file path or new Git branch name is required.");
                     return;
@@ -655,11 +1093,11 @@ impl App {
                     self.set_error("Passphrases do not match.");
                     return;
                 }
-                let pw = std::mem::replace(&mut self.passphrase, Zeroizing::new(String::new()));
-                self.confirm_passphrase = Zeroizing::new(String::new());
+                let pw = self.passphrase.take();
+                self.confirm_passphrase.clear();
                 JobRequest::Embed {
                     carrier_path: PathBuf::from(carrier),
-                    payload_path: PathBuf::from(payload),
+                    payload_source,
                     out_path: PathBuf::from(out),
                     branch,
                     pdf_method: self.pdf_method,
@@ -670,8 +1108,8 @@ impl App {
                 }
             }
             Tab::Extract => {
-                let carrier = self.extract_form.carrier.trim();
-                let out = self.extract_form.output.trim();
+                let carrier = self.extract_form.carrier.as_str().trim();
+                let out = self.extract_form.output.as_str().trim();
                 if carrier.is_empty() {
                     self.set_error("Stego file or Git repository path is required.");
                     return;
@@ -684,8 +1122,8 @@ impl App {
                     self.set_error("Output file must be different from the input stego file.");
                     return;
                 }
-                let pw = std::mem::replace(&mut self.passphrase, Zeroizing::new(String::new()));
-                self.confirm_passphrase = Zeroizing::new(String::new());
+                let pw = self.passphrase.take();
+                self.confirm_passphrase.clear();
                 JobRequest::Extract {
                     carrier_path: PathBuf::from(carrier),
                     out_path: PathBuf::from(out),
@@ -698,14 +1136,15 @@ impl App {
                 }
             }
             Tab::Capacity => {
-                let paths = split_paths(&self.capacity_form.carrier);
+                let paths = split_paths(self.capacity_form.carrier.as_str());
                 if paths.is_empty() {
                     self.set_error("Enter at least one carrier file or Git repository path.");
                     return;
                 }
                 JobRequest::Capacity {
                     carrier_paths: paths,
-                    payload_path: non_empty_opt(&self.capacity_form.payload).map(PathBuf::from),
+                    payload_path: non_empty_opt(self.capacity_form.payload.as_str())
+                        .map(PathBuf::from),
                     branch,
                     pdf_method: self.pdf_method,
                     format: self.format,
@@ -713,7 +1152,7 @@ impl App {
                 }
             }
             Tab::Detect => {
-                let paths = split_paths(&self.detect_form.carrier);
+                let paths = split_paths(self.detect_form.carrier.as_str());
                 if paths.is_empty() {
                     self.set_error("Enter at least one file or Git repository path.");
                     return;
@@ -740,12 +1179,77 @@ impl App {
         self.active_job = Some(spawn_job(req));
     }
 
+    fn edit_active_text(&mut self, field: FieldId, key: KeyEvent) {
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let is_alt = key.modifiers.contains(KeyModifiers::ALT);
+        macro_rules! apply_edit {
+            ($inp:expr) => {
+                match key.code {
+                    KeyCode::Left => $inp.move_left(),
+                    KeyCode::Right => $inp.move_right(),
+                    KeyCode::Home => $inp.move_home(),
+                    KeyCode::End => $inp.move_end(),
+                    KeyCode::Backspace => $inp.backspace(),
+                    KeyCode::Delete => $inp.delete(),
+                    KeyCode::Char('u') if is_ctrl => $inp.clear(),
+                    KeyCode::Char('w') if is_ctrl => $inp.delete_word_back(),
+                    KeyCode::Char('a') if is_ctrl => $inp.move_home(),
+                    KeyCode::Char('e') if is_ctrl => $inp.move_end(),
+                    KeyCode::Char(c) if !is_ctrl && !is_alt => $inp.insert_char(c),
+                    _ => {}
+                }
+            };
+        }
+        match field {
+            FieldId::Carrier => apply_edit!(self.active_form_mut().carrier),
+            FieldId::Payload => {
+                if self.tab == Tab::Embed && self.payload_mode == PayloadMode::Message {
+                    apply_edit!(self.secret_message);
+                } else {
+                    apply_edit!(self.active_form_mut().payload);
+                }
+            }
+            FieldId::Output => apply_edit!(self.active_form_mut().output),
+            FieldId::Branch => apply_edit!(self.active_form_mut().branch),
+            FieldId::Passphrase => apply_edit!(self.passphrase),
+            FieldId::ConfirmPassphrase => apply_edit!(self.confirm_passphrase),
+            _ => {}
+        }
+        if matches!(field, FieldId::Carrier | FieldId::Branch) {
+            self.refresh_cover_probe();
+        }
+    }
+
+    fn activate_field(&mut self, field: FieldId, left: bool) {
+        match field {
+            FieldId::PayloadMode => self.payload_mode = self.payload_mode.toggle(),
+            FieldId::Format => {
+                self.format = self.format.next();
+                self.refresh_cover_probe();
+            }
+            FieldId::Adaptive => {
+                self.adaptive = !self.adaptive;
+                self.refresh_cover_probe();
+            }
+            FieldId::PdfMethod => {
+                self.pdf_method = if left {
+                    self.pdf_method.prev()
+                } else {
+                    self.pdf_method.next()
+                };
+                self.refresh_cover_probe();
+            }
+            FieldId::Overwrite => self.overwrite = !self.overwrite,
+            FieldId::RunButton => self.submit(),
+            _ => {}
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) {
-        // Global quit shortcuts work everywhere
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('c'))
         {
-            self.clear_passphrases();
+            self.clear_secrets();
             self.should_quit = true;
             return;
         }
@@ -845,13 +1349,18 @@ impl App {
             return;
         }
 
-        // Global non-modal shortcuts
         if key.code == KeyCode::F(1) {
             self.modal = Some(Modal::Help);
             return;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('r') {
             self.submit();
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('p') {
+            if self.extracted_preview.is_some() {
+                self.show_extracted_preview = !self.show_extracted_preview;
+            }
             return;
         }
         if key.modifiers.contains(KeyModifiers::ALT) {
@@ -864,7 +1373,6 @@ impl App {
             }
         }
 
-        // Result pane scroll
         match key.code {
             KeyCode::PageDown => {
                 self.result_scroll = self.result_scroll.saturating_add(5);
@@ -880,12 +1388,9 @@ impl App {
         let field = self.focused_field();
         let fields_len = self.current_fields().len();
 
-        // File browsing shortcuts on path fields:
-        // F2/Ctrl+O prefers external fuzzy finder (fzf/sk) if installed, else built-in picker.
-        // F3 always opens the built-in directory browser.
         if (key.code == KeyCode::F(2)
             || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o')))
-            && field.is_path_field()
+            && field.is_path_field(self.payload_mode)
         {
             if self.external_finder.is_some() {
                 self.pending_external_browse = Some(field);
@@ -894,12 +1399,11 @@ impl App {
             }
             return;
         }
-        if key.code == KeyCode::F(3) && field.is_path_field() {
+        if key.code == KeyCode::F(3) && field.is_path_field(self.payload_mode) {
             self.open_file_picker(field);
             return;
         }
 
-        // Navigation between fields
         match key.code {
             KeyCode::Tab | KeyCode::Down => {
                 self.focus_idx = (self.focus_idx + 1) % fields_len;
@@ -916,7 +1420,6 @@ impl App {
             _ => {}
         }
 
-        // Quick tab switch & help when NOT inside a text input
         if !field.is_text_input() {
             match key.code {
                 KeyCode::Char('1') => return self.switch_tab(Tab::Embed),
@@ -928,7 +1431,7 @@ impl App {
                     return;
                 }
                 KeyCode::Char('q') => {
-                    self.clear_passphrases();
+                    self.clear_secrets();
                     self.should_quit = true;
                     return;
                 }
@@ -936,84 +1439,152 @@ impl App {
             }
         }
 
-        // Field-specific editing and activation
         match field {
-            FieldId::Format => {
+            FieldId::PayloadMode
+            | FieldId::Format
+            | FieldId::Adaptive
+            | FieldId::PdfMethod
+            | FieldId::Overwrite
+            | FieldId::RunButton => {
                 if matches!(
                     key.code,
                     KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right | KeyCode::Enter
                 ) {
-                    self.format = self.format.next();
+                    self.activate_field(field, key.code == KeyCode::Left);
                 }
             }
-            FieldId::Adaptive => {
-                if matches!(
-                    key.code,
-                    KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right | KeyCode::Enter
-                ) {
-                    self.adaptive = !self.adaptive;
-                }
-            }
-            FieldId::PdfMethod => match key.code {
-                KeyCode::Char(' ') | KeyCode::Right | KeyCode::Enter => {
-                    self.pdf_method = self.pdf_method.next();
-                }
-                KeyCode::Left => {
-                    self.pdf_method = self.pdf_method.prev();
-                }
-                _ => {}
-            },
-            FieldId::Overwrite => {
-                if matches!(
-                    key.code,
-                    KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right | KeyCode::Enter
-                ) {
-                    self.overwrite = !self.overwrite;
-                }
-            }
-            FieldId::RunButton => {
-                if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
-                    self.submit();
-                }
-            }
-            text_field => match key.code {
-                KeyCode::Enter => {
+            text_field => {
+                if key.code == KeyCode::Enter {
                     if self.focus_idx + 1 < fields_len {
                         self.focus_idx += 1;
                     } else {
                         self.submit();
                     }
+                } else {
+                    self.edit_active_text(text_field, key);
                 }
-                KeyCode::Backspace => {
-                    if let Some(buf) = self.field_text_mut(text_field) {
-                        buf.pop();
+            }
+        }
+    }
+
+    pub fn handle_mouse(&mut self, mouse: MouseEvent, regions: &UiRegions) {
+        let col = mouse.column;
+        let row = mouse.row;
+        let in_rect = |r: Rect| {
+            col >= r.x
+                && col < r.x.saturating_add(r.width)
+                && row >= r.y
+                && row < r.y.saturating_add(r.height)
+        };
+
+        // Handle active FilePicker modal mouse events first
+        if let Some(Modal::FilePicker(picker)) = &mut self.modal {
+            if let Some(list_rect) = regions.picker_list
+                && in_rect(list_rect)
+            {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => picker.move_up(),
+                    MouseEventKind::ScrollDown => picker.move_down(),
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        let clicked = regions.picker_scroll_offset
+                            + usize::from(row.saturating_sub(list_rect.y));
+                        if clicked < picker.entries.len() {
+                            if picker.selected == clicked {
+                                let entry = picker.entries[clicked].clone();
+                                let target = picker.target;
+                                if entry.is_parent {
+                                    picker.go_parent();
+                                } else if entry.is_dir {
+                                    picker.current_dir = entry.path;
+                                    picker.filter.clear();
+                                    picker.reload();
+                                } else {
+                                    let chosen = entry.path.to_string_lossy().into_owned();
+                                    self.modal = None;
+                                    self.apply_picked_path(target, &chosen);
+                                }
+                            } else {
+                                picker.selected = clicked;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if self.modal.is_some() {
+            return;
+        }
+
+        match mouse.kind {
+            MouseEventKind::ScrollUp if in_rect(regions.result_area) => {
+                self.result_scroll = self.result_scroll.saturating_sub(3);
+            }
+            MouseEventKind::ScrollDown if in_rect(regions.result_area) => {
+                self.result_scroll = self.result_scroll.saturating_add(3);
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if in_rect(regions.tab_bar) {
+                    for &(x0, x1, tab) in &regions.tab_spans {
+                        if col >= x0 && col < x1 {
+                            self.switch_tab(tab);
+                            return;
+                        }
                     }
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    if let Some(buf) = self.field_text_mut(text_field) {
-                        buf.push(c);
+                if in_rect(regions.form_area) {
+                    let fields = self.current_fields();
+                    for &(fy, field_id) in &regions.field_rows {
+                        if row == fy
+                            && let Some(idx) = fields.iter().position(|&f| f == field_id)
+                        {
+                            self.focus_idx = idx;
+                            if !field_id.is_text_input() {
+                                self.activate_field(field_id, false);
+                            }
+                            return;
+                        }
                     }
                 }
-                _ => {}
-            },
+            }
+            _ => {}
         }
     }
 
     pub fn apply_picked_path(&mut self, target: FieldId, chosen: &str) {
         let multi = matches!(self.tab, Tab::Capacity | Tab::Detect) && target == FieldId::Carrier;
-        if let Some(buf) = self.field_text_mut(target) {
-            if multi && !buf.trim().is_empty() {
-                if !buf.trim_end().ends_with(',') {
-                    buf.push_str(", ");
+        let tab = self.tab;
+        match target {
+            FieldId::Carrier => {
+                let form = self.active_form_mut();
+                if multi && !form.carrier.as_str().trim().is_empty() {
+                    let mut next = form.carrier.as_str().to_owned();
+                    if !next.trim_end().ends_with(',') {
+                        next.push_str(", ");
+                    }
+                    next.push_str(chosen);
+                    form.carrier.set(next);
+                } else {
+                    form.carrier.set(chosen);
                 }
-                buf.push_str(chosen);
-            } else {
-                buf.clear();
-                buf.push_str(chosen);
+                // Auto-suggest output path when empty
+                if self.active_form().output.is_empty() {
+                    let p = Path::new(chosen);
+                    let suggested = match tab {
+                        Tab::Embed => suggest_embed_output(p),
+                        Tab::Extract => suggest_extract_output(p),
+                        _ => None,
+                    };
+                    if let Some(s) = suggested {
+                        self.active_form_mut().output.set(s);
+                    }
+                }
+                self.refresh_cover_probe();
             }
+            FieldId::Payload => self.active_form_mut().payload.set(chosen),
+            FieldId::Output => self.active_form_mut().output.set(chosen),
+            _ => {}
         }
     }
 }
@@ -1055,6 +1626,124 @@ mod tests {
     }
 
     #[test]
+    fn text_input_cursor_editing_and_utf8_safety() {
+        let mut t = TextInput::default();
+        for c in "hi/cat/dog".chars() {
+            t.insert_char(c);
+        }
+        assert_eq!(t.as_str(), "hi/cat/dog");
+        t.delete_word_back();
+        assert_eq!(t.as_str(), "hi/cat/");
+        t.move_home();
+        t.insert_char('X');
+        assert_eq!(t.as_str(), "Xhi/cat/");
+        t.move_end();
+        t.move_left();
+        t.delete();
+        assert_eq!(t.as_str(), "Xhi/cat");
+        t.clear();
+        assert!(t.is_empty());
+    }
+
+    #[test]
+    fn suggest_output_paths_for_embed_and_extract() {
+        assert_eq!(
+            suggest_embed_output(Path::new("/tmp/photo.png")),
+            Some("/tmp/photo_stego.png".to_owned())
+        );
+        assert_eq!(
+            suggest_extract_output(Path::new("/tmp/photo_stego.png")),
+            Some("/tmp/recovered.txt".to_owned())
+        );
+    }
+
+    #[test]
+    fn inline_secret_message_mode_zeroizes_on_submit() {
+        let mut app = App::new();
+        app.embed_form.carrier.set("cover.png");
+        app.embed_form.output.set("out.png");
+        app.payload_mode = PayloadMode::Message;
+        for c in "top secret".chars() {
+            app.secret_message.insert_char(c);
+        }
+        app.passphrase.insert_char('p');
+        app.confirm_passphrase.insert_char('p');
+        app.submit();
+        assert!(app.secret_message.is_empty());
+        assert!(app.passphrase.is_empty());
+    }
+
+    #[test]
+    fn dynamic_fields_hide_irrelevant_options() {
+        let mut app = App::new();
+        app.cover_probe = CoverProbe {
+            kind: CoverKind::ImageLsb,
+            ..CoverProbe::default()
+        };
+        let img_fields = app.current_fields();
+        assert!(img_fields.contains(&FieldId::Adaptive));
+        assert!(!img_fields.contains(&FieldId::Branch));
+        assert!(!img_fields.contains(&FieldId::PdfMethod));
+
+        app.cover_probe = CoverProbe {
+            kind: CoverKind::Pdf,
+            ..CoverProbe::default()
+        };
+        let pdf_fields = app.current_fields();
+        assert!(pdf_fields.contains(&FieldId::PdfMethod));
+        assert!(!pdf_fields.contains(&FieldId::Adaptive));
+        assert!(!pdf_fields.contains(&FieldId::Branch));
+    }
+
+    #[test]
+    fn ctrl_p_toggles_extract_preview_and_tab_switch_clears_it() {
+        let mut app = App::new();
+        app.tab = Tab::Extract;
+        app.extracted_preview = Some(Zeroizing::new("hello".to_owned()));
+        assert!(!app.show_extracted_preview);
+
+        app.handle_key(ctrl('p'));
+        assert!(app.show_extracted_preview);
+
+        app.switch_tab(Tab::Detect);
+        assert!(app.extracted_preview.is_none());
+        assert!(!app.show_extracted_preview);
+    }
+
+    #[test]
+    fn mouse_click_tab_and_scroll_results() {
+        let mut app = App::new();
+        let regions = UiRegions {
+            tab_bar: Rect::new(0, 0, 80, 3),
+            tab_spans: vec![(1, 10, Tab::Embed), (12, 22, Tab::Extract)],
+            result_area: Rect::new(40, 3, 40, 20),
+            ..UiRegions::default()
+        };
+
+        app.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 15,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            &regions,
+        );
+        assert_eq!(app.tab, Tab::Extract);
+
+        app.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 50,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            },
+            &regions,
+        );
+        assert_eq!(app.result_scroll, 3);
+    }
+
+    #[test]
     fn typing_q_or_digits_in_text_input_does_not_quit_or_switch_tab() {
         let mut app = App::new();
         assert_eq!(app.tab, Tab::Embed);
@@ -1064,7 +1753,7 @@ mod tests {
         app.handle_key(press(KeyCode::Char('2')));
         assert!(!app.should_quit);
         assert_eq!(app.tab, Tab::Embed);
-        assert_eq!(app.embed_form.carrier, "q2");
+        assert_eq!(app.embed_form.carrier.as_str(), "q2");
 
         app.handle_key(alt('3'));
         assert_eq!(app.tab, Tab::Capacity);
@@ -1082,23 +1771,22 @@ mod tests {
             ResultState::Done { is_error: true, lines, .. } if lines[0].contains("Cover")
         ));
 
-        app.embed_form.carrier = "a.png".to_owned();
-        app.embed_form.payload = "p.bin".to_owned();
-        app.embed_form.output = "out.png".to_owned();
-        app.passphrase = Zeroizing::new("one".to_owned());
-        app.confirm_passphrase = Zeroizing::new("two".to_owned());
+        app.embed_form.carrier.set("a.png");
+        app.embed_form.payload.set("p.bin");
+        app.embed_form.output.set("out.png");
+        app.passphrase.insert_char('1');
+        app.confirm_passphrase.insert_char('2');
         app.submit();
         assert!(matches!(
             &app.result,
             ResultState::Done { is_error: true, lines, .. } if lines[0].contains("match")
         ));
 
-        // Extract tab is isolated from Embed and rejects carrier == output
         app.switch_tab(Tab::Extract);
         assert!(app.extract_form.carrier.is_empty());
         assert!(app.extract_form.output.is_empty());
-        app.extract_form.carrier = "same.png".to_owned();
-        app.extract_form.output = "same.png".to_owned();
+        app.extract_form.carrier.set("same.png");
+        app.extract_form.output.set("same.png");
         app.submit();
         assert!(matches!(
             &app.result,
@@ -1109,8 +1797,8 @@ mod tests {
     #[test]
     fn switch_tab_clears_passphrases() {
         let mut app = App::new();
-        app.passphrase = Zeroizing::new("secret".to_owned());
-        app.confirm_passphrase = Zeroizing::new("secret".to_owned());
+        app.passphrase.insert_char('s');
+        app.confirm_passphrase.insert_char('s');
         app.switch_tab(Tab::Extract);
         assert!(app.passphrase.is_empty());
         assert!(app.confirm_passphrase.is_empty());
@@ -1131,12 +1819,10 @@ mod tests {
             dir.path().to_path_buf(),
         )));
 
-        // Entry 0 is `..` parent directory, entry 1 is `subdir`
         app.handle_key(press(KeyCode::Down));
         app.handle_key(press(KeyCode::Right));
         assert!(matches!(app.modal, Some(Modal::FilePicker(_))));
 
-        // Hidden dotfile is excluded by default; entry 0 is `..`, entry 1 is `note.txt`
         if let Some(Modal::FilePicker(p)) = &app.modal {
             assert_eq!(p.current_dir, sub);
             assert!(p.entries[0].is_parent);
@@ -1145,7 +1831,6 @@ mod tests {
             panic!("expected FilePicker");
         }
 
-        // Ctrl+A reveals hidden dotfiles
         app.handle_key(ctrl('a'));
         if let Some(Modal::FilePicker(p)) = &app.modal {
             assert!(p.show_hidden);
@@ -1154,7 +1839,6 @@ mod tests {
             panic!("expected FilePicker");
         }
 
-        // Live fuzzy filtering narrows entries; Esc clears filter before closing modal
         app.handle_key(press(KeyCode::Char('n')));
         app.handle_key(press(KeyCode::Char('t')));
         if let Some(Modal::FilePicker(p)) = &app.modal {
@@ -1167,7 +1851,6 @@ mod tests {
         app.handle_key(press(KeyCode::Esc));
         assert!(matches!(app.modal, Some(Modal::FilePicker(_))));
 
-        // Left navigates back up to parent directory
         app.handle_key(press(KeyCode::Left));
         if let Some(Modal::FilePicker(p)) = &app.modal {
             assert_eq!(p.current_dir, dir.path());
@@ -1175,29 +1858,26 @@ mod tests {
             panic!("expected FilePicker");
         }
 
-        // Re-enter subdir and select note.txt
         app.handle_key(press(KeyCode::Down));
         app.handle_key(press(KeyCode::Enter));
         app.handle_key(press(KeyCode::Char('n')));
         app.handle_key(press(KeyCode::Char('o')));
         app.handle_key(press(KeyCode::Enter));
         assert!(app.modal.is_none());
-        assert_eq!(app.embed_form.carrier, file.to_string_lossy());
+        assert_eq!(app.embed_form.carrier.as_str(), file.to_string_lossy());
 
-        // Space picks current directory
         app.modal = Some(Modal::FilePicker(FilePicker::open(
             FieldId::Carrier,
             sub.clone(),
         )));
         app.handle_key(press(KeyCode::Char(' ')));
-        assert_eq!(app.embed_form.carrier, sub.to_string_lossy());
+        assert_eq!(app.embed_form.carrier.as_str(), sub.to_string_lossy());
 
-        // Esc closes without modifying when filter is empty
-        app.embed_form.carrier = "keep.png".to_owned();
+        app.embed_form.carrier.set("keep.png");
         app.modal = Some(Modal::FilePicker(FilePicker::open(FieldId::Carrier, sub)));
         app.handle_key(press(KeyCode::Esc));
         assert!(app.modal.is_none());
-        assert_eq!(app.embed_form.carrier, "keep.png");
+        assert_eq!(app.embed_form.carrier.as_str(), "keep.png");
     }
 
     #[test]
@@ -1244,20 +1924,20 @@ mod tests {
     }
 
     #[test]
-    fn successful_embed_autofills_extract_source_and_clears_output() {
+    fn successful_embed_autofills_extract_source_and_suggests_output() {
         let mut app = App::new();
-        app.extract_form.output = "stale.txt".to_owned();
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Ok(crate::tui::ops::JobOutcome {
             title: "Embedded".to_owned(),
             lines: vec![],
             warnings: vec![],
             embed_output_hint: Some((PathBuf::from("/tmp/stego.jpg"), None)),
+            extracted_text_preview: None,
         }))
         .unwrap();
         app.active_job = Some(rx);
         app.poll_job();
-        assert_eq!(app.extract_form.carrier, "/tmp/stego.jpg");
-        assert!(app.extract_form.output.is_empty());
+        assert_eq!(app.extract_form.carrier.as_str(), "/tmp/stego.jpg");
+        assert_eq!(app.extract_form.output.as_str(), "/tmp/recovered.txt");
     }
 }

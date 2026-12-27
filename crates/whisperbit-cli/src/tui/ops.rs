@@ -1,18 +1,24 @@
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use anyhow::{Context, bail};
 use whisperbit_core::{
     Carrier, DEFAULT_MAX_PAYLOAD_BYTES, GitCarrier, ImageCarrier, ImageMethod, Likelihood, Limits,
-    Passphrase, PdfCarrier, PdfMethod, QrCarrier, detect_bytes, detect_git_repo,
-    detect_image_format, detect_pdf, is_git_repo, open_carrier,
+    Passphrase, PdfCarrier, PdfMethod, QrCarrier, detect_bytes, detect_flac, detect_git_repo,
+    detect_image_format, detect_jpeg, detect_mp3, detect_pdf, detect_wav, detect_webp, is_git_repo,
+    open_carrier,
 };
+use zeroize::Zeroizing;
 
 use crate::io::{read_file_bounded, write_file_safe};
 
 const MAX_CARRIER_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PAYLOAD_FILE_BYTES: u64 = DEFAULT_MAX_PAYLOAD_BYTES as u64;
+const MAX_PROBE_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PREVIEW_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatChoice {
@@ -77,11 +83,139 @@ impl PdfMethodChoice {
     }
 }
 
+/// Source for the secret payload on Embed: either a file on disk or text typed directly.
+#[derive(Debug)]
+pub enum PayloadSource {
+    File(PathBuf),
+    Inline(Zeroizing<Vec<u8>>),
+}
+
+/// Coarse carrier category used to hide irrelevant TUI options dynamically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CoverKind {
+    #[default]
+    Unknown,
+    ImageLsb,
+    Pdf,
+    Git,
+    Qr,
+    Other,
+}
+
+/// Lightweight metadata and capacity probe for live TUI previews.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CoverProbe {
+    pub kind: CoverKind,
+    pub format_label: Option<String>,
+    pub raw_bytes: Option<usize>,
+    pub usable_bytes: Option<usize>,
+}
+
+fn kind_from_magic(magic: &[u8], format: FormatChoice) -> CoverKind {
+    if format == FormatChoice::Qr {
+        return CoverKind::Qr;
+    }
+    if detect_image_format(magic).is_some() {
+        CoverKind::ImageLsb
+    } else if detect_pdf(magic) {
+        CoverKind::Pdf
+    } else if detect_jpeg(magic)
+        || detect_webp(magic)
+        || detect_wav(magic)
+        || detect_flac(magic)
+        || detect_mp3(magic)
+    {
+        CoverKind::Other
+    } else {
+        CoverKind::Unknown
+    }
+}
+
+pub fn probe_cover(
+    path: &Path,
+    format: FormatChoice,
+    pdf_method: PdfMethodChoice,
+    adaptive: bool,
+    branch: Option<&str>,
+) -> CoverProbe {
+    let trimmed = path.as_os_str();
+    if trimmed.is_empty() || !path.exists() {
+        return CoverProbe::default();
+    }
+
+    if is_git_repo(path) {
+        let cap = GitCarrier::open(path)
+            .with_source_ref(branch.map(str::to_owned))
+            .capacity()
+            .ok();
+        return CoverProbe {
+            kind: CoverKind::Git,
+            format_label: Some("git".to_owned()),
+            raw_bytes: cap.map(|c| c.raw_bytes),
+            usable_bytes: cap.map(|c| c.usable_bytes),
+        };
+    }
+
+    let Ok(meta) = std::fs::metadata(path) else {
+        return CoverProbe::default();
+    };
+    if !meta.is_file() {
+        return CoverProbe::default();
+    }
+
+    // Read a short magic header first so large files still hide irrelevant fields immediately.
+    let mut magic = [0u8; 16];
+    let magic_len = File::open(path)
+        .and_then(|mut f| f.read(&mut magic))
+        .unwrap_or(0);
+    let kind = kind_from_magic(&magic[..magic_len], format);
+
+    if meta.len() > MAX_PROBE_FILE_BYTES {
+        return CoverProbe {
+            kind,
+            format_label: None,
+            raw_bytes: None,
+            usable_bytes: None,
+        };
+    }
+
+    let Ok(bytes) = read_file_bounded(path, MAX_PROBE_FILE_BYTES) else {
+        return CoverProbe {
+            kind,
+            ..CoverProbe::default()
+        };
+    };
+
+    let Ok(carrier) = open_tui_carrier(&bytes, format, pdf_method, adaptive) else {
+        return CoverProbe {
+            kind,
+            ..CoverProbe::default()
+        };
+    };
+
+    match carrier.capacity() {
+        Ok(info) => CoverProbe {
+            kind: if kind == CoverKind::Unknown {
+                CoverKind::Other
+            } else {
+                kind
+            },
+            format_label: Some(info.format.to_string()),
+            raw_bytes: Some(info.raw_bytes),
+            usable_bytes: Some(info.usable_bytes),
+        },
+        Err(_) => CoverProbe {
+            kind,
+            ..CoverProbe::default()
+        },
+    }
+}
+
 #[derive(Debug)]
 pub enum JobRequest {
     Embed {
         carrier_path: PathBuf,
-        payload_path: PathBuf,
+        payload_source: PayloadSource,
         out_path: PathBuf,
         branch: Option<String>,
         pdf_method: PdfMethodChoice,
@@ -123,6 +257,9 @@ pub struct JobOutcome {
     /// On successful Embed, `(stego_path_or_repo, optional_git_branch)` so the
     /// TUI can pre-fill the Extract tab's source field automatically.
     pub embed_output_hint: Option<(PathBuf, Option<String>)>,
+    /// On successful Extract of short UTF-8 text (<= 4 KiB), held for optional
+    /// masked-by-default preview via Ctrl+P.
+    pub extracted_text_preview: Option<Zeroizing<String>>,
 }
 
 pub type JobResult = Result<JobOutcome, String>;
@@ -173,7 +310,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
     match request {
         JobRequest::Embed {
             carrier_path,
-            payload_path,
+            payload_source,
             out_path,
             branch,
             pdf_method,
@@ -182,7 +319,12 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
             force,
             passphrase,
         } => {
-            let payload_bytes = read_file_bounded(&payload_path, MAX_PAYLOAD_FILE_BYTES)?;
+            let payload_bytes: Zeroizing<Vec<u8>> = match payload_source {
+                PayloadSource::File(path) => {
+                    Zeroizing::new(read_file_bounded(&path, MAX_PAYLOAD_FILE_BYTES)?)
+                }
+                PayloadSource::Inline(bytes) => bytes,
+            };
             if is_git_repo(&carrier_path) {
                 let target_branch = out_path
                     .to_str()
@@ -191,7 +333,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                 let carrier = GitCarrier::open(&carrier_path)
                     .with_source_ref(branch)
                     .with_target_branch(target_branch.clone());
-                let output = carrier.embed(&payload_bytes, &passphrase)?;
+                let output = carrier.embed(payload_bytes.as_slice(), &passphrase)?;
                 let tip = String::from_utf8_lossy(&output.bytes).trim().to_owned();
                 return Ok(JobOutcome {
                     title: format!("Embedded into Git branch '{target_branch}'"),
@@ -203,12 +345,13 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                     ],
                     warnings: output.warnings,
                     embed_output_hint: Some((carrier_path, Some(target_branch))),
+                    extracted_text_preview: None,
                 });
             }
 
             let carrier_bytes = read_file_bounded(&carrier_path, MAX_CARRIER_FILE_BYTES)?;
             let carrier = open_tui_carrier(&carrier_bytes, format, pdf_method, adaptive)?;
-            let output = carrier.embed(&payload_bytes, &passphrase)?;
+            let output = carrier.embed(payload_bytes.as_slice(), &passphrase)?;
             write_file_safe(&out_path, &output.bytes, force)?;
             Ok(JobOutcome {
                 title: format!("Embedded into {}", out_path.display()),
@@ -221,6 +364,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                 ],
                 warnings: output.warnings,
                 embed_output_hint: Some((out_path, None)),
+                extracted_text_preview: None,
             })
         }
         JobRequest::Extract {
@@ -243,6 +387,13 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                 carrier.extract(&passphrase)?
             };
             write_file_safe(&out_path, plaintext.as_slice(), force)?;
+            let preview = if plaintext.len() <= MAX_PREVIEW_BYTES {
+                std::str::from_utf8(plaintext.as_slice())
+                    .ok()
+                    .map(|s| Zeroizing::new(s.to_owned()))
+            } else {
+                None
+            };
             Ok(JobOutcome {
                 title: format!("Extracted to {}", out_path.display()),
                 lines: vec![
@@ -252,6 +403,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                 ],
                 warnings: Vec::new(),
                 embed_output_hint: None,
+                extracted_text_preview: preview,
             })
         }
         JobRequest::Capacity {
@@ -364,6 +516,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                 lines,
                 warnings: Vec::new(),
                 embed_output_hint: None,
+                extracted_text_preview: None,
             })
         }
         JobRequest::Detect {
@@ -413,6 +566,7 @@ fn execute_job(request: JobRequest) -> anyhow::Result<JobOutcome> {
                 lines,
                 warnings,
                 embed_output_hint: None,
+                extracted_text_preview: None,
             })
         }
     }
